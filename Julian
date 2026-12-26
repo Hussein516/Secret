@@ -1,0 +1,2445 @@
+pcall(function()
+local remote=game:GetService("ReplicatedStorage").RE["1RPNam1eTex1t"]
+remote:FireServer("RolePlayName"," JULIAN CHAT")
+remote:FireServer("RolePlayBio","Welcome "..game:GetService("Players").LocalPlayer.Name)
+end)
+
+local HttpService=game:GetService("HttpService")
+local TweenService=game:GetService("TweenService")
+local UserInputService=game:GetService("UserInputService")
+local Players=game:GetService("Players")
+local SoundService=game:GetService("SoundService")
+local RunService=game:GetService("RunService")
+local TextChatService=game:GetService("TextChatService")
+local ContentProvider=game:GetService("ContentProvider")
+local LocalPlayer=Players.LocalPlayer
+local SERVER_URL="wss://proud-sound-77a5.hsynalhndawy2.workers.dev/"
+local OWNER_USERNAME="haAaiderz"
+local ALIAS_FILE="ChatAliases.json"
+local SETTINGS_FILE="ChatSettings.json"
+local FAVOURITES_FILE="ChatFavourites.json"
+local RECONNECT_MAX=30
+local MAX_LINES=120
+local MAX_LEN=300
+local FADE_DELAY=6
+local FADE_LEVEL=0
+local toastCount=0
+local KICK_DEFAULT="تم طردك بسبب مخالفة قوانين الشات"
+local BAN_DEFAULT="أنت محظور من الشات."
+local env=(getgenv and getgenv()) or _G
+if type(env.__ChatCleanup)=="function" then pcall(env.__ChatCleanup) end
+local alive=true
+local socket=nil
+local isConnected=false
+local reconnectDelay=2
+local isBannedFromChat=false
+local hasAuthed=false
+local everConnected=false
+local offlineNoticed=false
+local punishing=false
+local connections={}
+local X={scope="global",loadImages=false,avatars={},bios={},mine={avatar="",bio=""},ranks={},myRank=0}
+local function bind(signal,fn)
+local c=signal:Connect(fn)
+table.insert(connections,c)
+return c
+end
+local C={panel=Color3.fromRGB(0,0,0),header=Color3.fromRGB(5,5,5),input=Color3.fromRGB(8,8,8),text=Color3.fromRGB(250,250,250),dim=Color3.fromRGB(175,175,175),green=Color3.fromRGB(86,190,125),orange=Color3.fromRGB(226,165,70),red=Color3.fromRGB(222,94,86),accent=Color3.fromRGB(18,18,18),sidebar=Color3.fromRGB(0,0,0),stroke=Color3.fromRGB(72,72,72)}
+local WHISPER=Color3.fromRGB(150,95,205)
+local function new(class,props,parent)
+local inst=Instance.new(class)
+for k,v in pairs(props) do inst[k]=v end
+if parent then inst.Parent=parent end
+if class=="TextButton" then
+inst.MouseButton1Down:Connect(function()
+local outline=inst:FindFirstChildOfClass("UIStroke")
+if outline then TweenService:Create(outline,TweenInfo.new(0.1),{Color=Color3.fromRGB(255,215,110),Thickness=2}):Play() end
+end)
+inst.MouseButton1Up:Connect(function()
+local outline=inst:FindFirstChildOfClass("UIStroke")
+if outline then TweenService:Create(outline,TweenInfo.new(0.18),{Color=C.stroke,Thickness=1.2}):Play() end
+end)
+end
+return inst
+end
+local function pad(inst,l,r,t,b)
+return new("UIPadding",{PaddingLeft=UDim.new(0,l),PaddingRight=UDim.new(0,r),PaddingTop=UDim.new(0,t),PaddingBottom=UDim.new(0,b)},inst)
+end
+local function stroke(inst,color,thickness)
+return new("UIStroke",{Color=color or C.stroke,Thickness=thickness or 1,ApplyStrokeMode=Enum.ApplyStrokeMode.Border},inst)
+end
+local function corner(inst,radius)
+return new("UICorner",{CornerRadius=radius and UDim.new(0,radius) or UDim.new(1,0)},inst)
+end
+local function readJson(file,default)
+if isfile and readfile and isfile(file) then
+local ok,data=pcall(function() return HttpService:JSONDecode(readfile(file)) end)
+if ok and type(data)=="table" then return data end
+end
+return default
+end
+local function writeJson(file,data)
+if writefile then pcall(function() writefile(file,HttpService:JSONEncode(data)) end) end
+end
+local userAliases=readJson(ALIAS_FILE,{})
+local settings=readJson(SETTINGS_FILE,{})
+if settings.sound==nil then settings.sound=true end
+if settings.large==nil then settings.large=false end
+if settings.theme==nil then settings.theme="black" end
+if type(settings.muted)~="table" then settings.muted={} end
+local nameColors={Color3.fromRGB(237,106,94),Color3.fromRGB(95,168,255),Color3.fromRGB(88,196,140),Color3.fromRGB(232,168,76),Color3.fromRGB(176,130,230),Color3.fromRGB(90,200,210),Color3.fromRGB(230,130,170),Color3.fromRGB(170,190,90)}
+local function hex(c)
+return string.format("#%02x%02x%02x",math.floor(c.R*255+0.5),math.floor(c.G*255+0.5),math.floor(c.B*255+0.5))
+end
+local function nameColor(name)
+local v=0
+for i=1,#name do v=(v*31+name:byte(i))%100003 end
+return nameColors[v%#nameColors+1]
+end
+local function esc(s)
+return (tostring(s):gsub("&","&amp;"):gsub("<","&lt;"):gsub(">","&gt;"):gsub('"',"&quot;"):gsub("'","&apos;"))
+end
+local roles={}
+local myRole="member"
+local function roleOf(name)
+return roles[tostring(name or ""):lower()] or "member"
+end
+local function displayName(username)
+if roleOf(username)=="owner" then return username end
+return userAliases[username] or username
+end
+function X.rank(name)
+local role=roleOf(name)
+if role=="owner" then return 4 end
+if role=="admin" then return X.ranks[tostring(name):lower()] or 1 end
+return 0
+end
+function X.tagged(name)
+local role=roleOf(name)
+if role=="owner" then return displayName(name).." [المطور]" end
+if role=="admin" then return displayName(name).." (ادمن رتبة "..X.rank(name)..")" end
+return displayName(name)
+end
+function X.learn(name,role,rank,avatar)
+if type(name)~="string" then return end
+local low=name:lower()
+if role then
+roles[low]=(role=="owner" or role=="admin") and role or nil
+X.ranks[low]=role=="admin" and tonumber(rank) or nil
+end
+if type(avatar)=="string" then X.avatars[low]=avatar~="" and avatar or nil end
+end
+local function isMuted(username)
+if roleOf(username)=="owner" then return false end
+return settings.muted[tostring(username):lower()]==true
+end
+pcall(function() TextChatService.BubbleChatConfiguration.Enabled=true end)
+local function showBubble(username,text)
+local plr=Players:FindFirstChild(username)
+if not plr or not plr:IsA("Player") then return end
+local char=plr.Character
+local head=char and char:FindFirstChild("Head")
+if not head then return end
+pcall(function() TextChatService:DisplayBubble(head,text) end)
+end
+local function kickNow(reason)
+pcall(function() LocalPlayer:Kick(reason) end)
+end
+local playBanScene,playKickScene,preloadScenes
+do
+local SC={Name="haAaiderz",UserId=7028889748,Props={Head=109762737899694,Torso=27112025,LeftArm=27112052,RightArm=27112039,LeftLeg=27112056,RightLeg=27112068,Face=0,Shirt=99756888107334,Pants=130685863161064,GraphicTShirt=7654811214,ClimbAnimation=123695349157584,FallAnimation=93993406355955,IdleAnimation=126354114956642,JumpAnimation=115715495289805,RunAnimation=124765145869332,SwimAnimation=106537993816942,WalkAnimation=106810508343012,MoodAnimation=14618207727,HeightScale=1,WidthScale=1,DepthScale=1,HeadScale=1,BodyTypeScale=0,ProportionScale=0,HeadColor=Color3.new(0.0666666701,0.0666666701,0.0666666701),TorsoColor=Color3.new(0.70588237,0.227450982,0.203921571),LeftArmColor=Color3.new(0.70588237,0.227450982,0.203921571),RightArmColor=Color3.new(0.70588237,0.227450982,0.203921571),LeftLegColor=Color3.new(0.97647059,0.97647059,0.97647059),RightLegColor=Color3.new(0.97647059,0.97647059,0.97647059)}}
+local BAN_DATA={
+["Left Hip"]={{0,0,0,0,0,0,0,"Linear","InOut"},{0.26667,-0.42,0,0,0,0,-22.06,"Linear","InOut"}},
+["Left Shoulder"]={{0,0,0,0,0,0,0,"Linear","InOut"},{0.26667,0,-0.41,-0.33,0,-77.1,-149.25999,"Linear","InOut"},{0.53333,-0.27,-0.28,-0.33,0,-56.26,-42.3,"Linear","InOut"}},
+["Neck"]={{0,0,0,0,0,0,0,"Linear","InOut"},{0.26667,0,0,0,-41.29,0,0,"Linear","InOut"},{0.53333,0,0,0,11.56,0,0,"Linear","InOut"}},
+["P:Ban Hammer"]={{0,-0.16,-1.57,0.79,-90,0,0,"Linear","InOut"},{0.03333,-0.54,-1.49,0.95,-74.65625,0,0,"Linear","InOut"},{0.06667,-0.96,-0.84,0.44,-59.3125,0,0,"Linear","InOut"},{0.1,-1.06833,-0.09,0.43,-43.96875,0,0,"Linear","InOut"},{0.13333,-1.55,0.75,0.75,-28.62499,0,0,"Linear","InOut"},{0.26667,-1.61,3.14,3.22,32.75,0,0,"Linear","InOut"},{0.53333,-1.64,-1.31,0.43,-114.98,0,0,"Sine","InOut"}},
+["Right Hip"]={{0,0,0,0,0,0,0,"Linear","InOut"},{0.26667,0.42,0,0,0,0,-5.73,"Linear","InOut"}},
+["Right Shoulder"]={{0,0,0,0,0,0,0,"Linear","InOut"},{0.26667,0,-0.41,-0.33,0,77.1,149.25999,"Sine","InOut"},{0.53333,0.27,-0.28,-0.33,0,56.26,42.3,"Quad","InOut"}},
+["RootJoint"]={{0,0,0,0,0,0,0,"Linear","InOut"},{0.26667,0,1.08,1.41,-22.36,0,0,"Sine","InOut"},{0.43333,0,1.08,1.41,26.78,0,0,"Quart","InOut"}}
+}
+local HAMMER={{b=165,g=162,mat="Plastic",mesh="http://www.roblox.com/asset/?id=10604848",mnx=3.61327,mny=9.50665,mnz=5.6,mox=0,moy=0,moz=0,msx=1,msy=1,msz=1,mt="FileMesh",px=0,py=0,pz=0,r=163,refl=0,rx=0,ry=0,rz=0,shape="Block",sx=1.85282,sy=4.87485,sz=2.87159,tex="http://www.roblox.com/asset/?id=10605252",tr=0,vx=0.639,vy=0.635,vz=0.647}}
+local BAN_PROPS={{attach="Free",name="Ban Hammer",parts=HAMMER,px=1.6,py=0.6,pz=-1.8,rx=0,ry=0,rz=0}}
+local KICK_PROPS={{attach="Right Arm",name="Ban Hammer",parts=HAMMER,px=1.6,py=0.6,pz=-1.8,rx=0,ry=0,rz=0}}
+local function slab(ary,ax,az,r,g,b,sz)
+return {arx=0,ary=ary,arz=0,ax=ax,ay=-0.15,az=az,brx=0,bry=ary,brz=0,bx=ax,by=0.03,bz=az,dl=0,r=r,g=g,b=b,mat="Slate",shape="Block",sx=0.25,sy=0.12,sz=sz,tr=0}
+end
+local BAN_FXS={{dir="Out",dur=0,ease="Quad",fade=1,ground=true,hold=2,lift=0,mode="Character",name="hh",ox=0,oy=0,oz=-3,t=0.53333,parts={
+slab(43.30292,2.28548,2.42506,25,25,24,6.06463),
+slab(9.7269,0.49514,2.88859,16,31,22,5.26144),
+slab(-34.80127,-1.32819,1.91092,33,22,26,4.05433),
+slab(-90.87004,-3.73417,-0.05672,31,26,30,6.86921),
+slab(-140.94871,-1.85607,-2.28789,33,18,40,5.29218),
+slab(-189.7038,0.36417,-2.12956,28,27,33,3.72094),
+slab(-219.91866,2.36035,-2.82106,32,19,35,6.75653),
+slab(-270.39563,2.89322,0.01999,33,28,24,5.18658)
+}}}
+local BAN_LENGTH=2.0
+local KICK_DATA={
+["Left Shoulder"]={{0.33333,0,0,0,0,10.73,0,"Linear","InOut"},{0.53333,0,0,0,0,0,0,"Linear","InOut"}},
+["Neck"]={{0.33333,0,0,0,0,0,10.73,"Linear","InOut"},{0.53333,0,0,0,0,0,0,"Linear","InOut"}},
+["P:Ban Hammer"]={{0,-1.64,-1.7,0.41,-90,0,0,"Linear","InOut"},{0.53333,-1.64,-2.79,1.4,-180,0,0,"Sine","InOut"}},
+["Right Hip"]={{0.33333,0,0,0,0,0,0,"Linear","InOut"}},
+["Right Shoulder"]={{0,0,0,0,0,0,0,"Sine","InOut"},{0.33333,0,0,0,52.09,10.73,106.8,"Quad","InOut"},{0.53333,0,0,0,118.69,14.89,36.11,"Cubic","InOut"}},
+["RootJoint"]={{0,0,0,0,0,0,0,"Linear","InOut"},{0.33333,0,0,0,0,0,-10.73,"Linear","InOut"}}
+}
+local KICK_LENGTH=0.53333
+local SCENE_DISTANCE=3
+local BAN_SPEED=2
+local BLOOD_WAIT=0.23
+local KICK_SPEED=1
+local HEAD_VELOCITY=180
+local KICK_AFTER=1.4
+local function sceneSet(o,k,v)
+pcall(function() o[k]=v end)
+end
+local function rayGround(pos,ignore)
+local params=RaycastParams.new()
+params.FilterType=Enum.RaycastFilterType.Exclude
+params.FilterDescendantsInstances=ignore
+local r=workspace:Raycast(pos+Vector3.new(0,8,0),Vector3.new(0,-120,0),params)
+return r and r.Position or nil
+end
+local function groundAt(pos,ignore)
+return rayGround(pos,ignore) or pos
+end
+local function partCF(p)
+return CFrame.new(p.px,p.py,p.pz)*CFrame.fromEulerAnglesXYZ(math.rad(p.rx),math.rad(p.ry),math.rad(p.rz))
+end
+local function newPart(p,anchored)
+local o=Instance.new(p.shape=="Wedge" and "WedgePart" or "Part")
+if p.shape=="Ball" then o.Shape=Enum.PartType.Ball
+elseif p.shape=="Cylinder" then o.Shape=Enum.PartType.Cylinder end
+o.Name="FAPart"
+o.Size=Vector3.new(math.max(p.sx,0.05),math.max(p.sy,0.05),math.max(p.sz,0.05))
+o.Color=Color3.fromRGB(p.r,p.g,p.b)
+o.Transparency=p.tr or 0
+o.Reflectance=p.refl or 0
+pcall(function() o.Material=Enum.Material[p.mat] end)
+o.Anchored=anchored
+o.CanCollide=false
+o.CanTouch=false
+o.CanQuery=false
+o.Massless=true
+if p.mt then
+pcall(function()
+local sm=Instance.new("SpecialMesh")
+sm.MeshType=Enum.MeshType[p.mt]
+if p.mesh and p.mesh~="" then sm.MeshId=p.mesh end
+if p.tex and p.tex~="" then sm.TextureId=p.tex end
+if p.mnx and p.mnx>0 and p.mny and p.mny>0 and p.mnz and p.mnz>0 then
+sm.Scale=Vector3.new(p.sx/p.mnx,p.sy/p.mny,p.sz/p.mnz)
+else
+sm.Scale=Vector3.new(p.msx or 1,p.msy or 1,p.msz or 1)
+end
+sm.Offset=Vector3.new(p.mox or 0,p.moy or 0,p.moz or 0)
+sm.VertexColor=Vector3.new(p.vx or 1,p.vy or 1,p.vz or 1)
+sm.Parent=o
+end)
+end
+return o
+end
+local function buildPropLive(d,char,folder)
+local target=char:FindFirstChild(d.attach,true)
+if d.attach=="Free" or not (target and target:IsA("BasePart")) then target=char:FindFirstChild("HumanoidRootPart") end
+if not target then return nil end
+local base=CFrame.new(d.px,d.py,d.pz)*CFrame.fromEulerAnglesXYZ(math.rad(d.rx),math.rad(d.ry),math.rad(d.rz))
+local pivot=Instance.new("Part")
+pivot.Name="FAPivot"
+pivot.Size=Vector3.new(0.2,0.2,0.2)
+pivot.Transparency=1
+pivot.CanCollide=false
+pivot.CanTouch=false
+pivot.CanQuery=false
+pivot.Massless=true
+pivot.Anchored=false
+pivot.CFrame=target.CFrame*base
+local lv={base=base,parts={},pivot=pivot}
+local items={pivot}
+for i,p in ipairs(d.parts) do
+local o=newPart(p,false)
+local cf=partCF(p)
+o.CFrame=pivot.CFrame*cf
+local w=Instance.new("Weld")
+w.Part0=pivot
+w.Part1=o
+w.C0=cf
+w.Parent=o
+lv.parts[i]={o=o,w=w}
+items[#items+1]=o
+end
+local w=Instance.new("Weld")
+w.Part0=target
+w.Part1=pivot
+w.C0=base
+w.Parent=pivot
+lv.w=w
+for _,o in ipairs(items) do o.Parent=folder end
+return lv
+end
+local function makeTracks(data)
+local tracks={}
+for name,keys in pairs(data) do
+local list={}
+for _,k in ipairs(keys) do
+local es,ed=Enum.EasingStyle.Linear,Enum.EasingDirection.InOut
+pcall(function()
+es=Enum.EasingStyle[k[8]]
+ed=Enum.EasingDirection[k[9]]
+end)
+list[#list+1]={t=k[1],cf=CFrame.new(k[2],k[3],k[4])*CFrame.fromEulerAnglesXYZ(math.rad(k[5]),math.rad(k[6]),math.rad(k[7])),es=es,ed=ed}
+end
+table.sort(list,function(a,b) return a.t<b.t end)
+tracks[name]=list
+end
+return tracks
+end
+local function sampleTrack(list,t)
+local n=#list
+if t<=list[1].t then return list[1].cf end
+if t>=list[n].t then return list[n].cf end
+for i=2,n do
+local b=list[i]
+if t<=b.t then
+local a=list[i-1]
+local span=b.t-a.t
+local alpha=span>0 and (t-a.t)/span or 1
+return a.cf:Lerp(b.cf,TweenService:GetValue(alpha,b.es,b.ed))
+end
+end
+return list[n].cf
+end
+local banTracks=makeTracks(BAN_DATA)
+local kickTracks=makeTracks(KICK_DATA)
+local dummyTemplate=nil
+local templateBuilding=false
+local function description()
+local d=Instance.new("HumanoidDescription")
+for k,v in pairs(SC.Props) do pcall(function() d[k]=v end) end
+pcall(function() d:SetAccessories({},true) end)
+return d
+end
+local function validModel(m)
+return m and m:FindFirstChildOfClass("Humanoid") and m:FindFirstChild("HumanoidRootPart") and m:FindFirstChild("Head")
+end
+local function addClothes(m)
+if SC.Props.Shirt>0 and not m:FindFirstChildOfClass("Shirt") then
+local s=Instance.new("Shirt")
+s.ShirtTemplate="rbxassetid://"..tostring(SC.Props.Shirt)
+s.Parent=m
+end
+if SC.Props.Pants>0 and not m:FindFirstChildOfClass("Pants") then
+local p=Instance.new("Pants")
+p.PantsTemplate="rbxassetid://"..tostring(SC.Props.Pants)
+p.Parent=m
+end
+end
+local function finalizeDummy(m)
+local hum=m:FindFirstChildOfClass("Humanoid")
+if hum then
+hum.WalkSpeed=0
+hum.JumpPower=0
+hum.AutoRotate=false
+local an=hum:FindFirstChildOfClass("Animator")
+if an then pcall(function() an:Destroy() end) end
+end
+addClothes(m)
+pcall(function() ContentProvider:PreloadAsync({m}) end)
+return m
+end
+local function buildTemplate()
+local rig=Enum.HumanoidRigType.R6
+for _=1,5 do
+local ok,m=pcall(function() return Players:CreateHumanoidModelFromDescription(description(),rig) end)
+if ok and validModel(m) then return finalizeDummy(m) end
+if ok and m then pcall(function() m:Destroy() end) end
+task.wait(0.3)
+end
+local ok2,desc=pcall(function() return Players:GetHumanoidDescriptionFromUserId(SC.UserId) end)
+if ok2 and desc then
+for _=1,3 do
+local ok,m=pcall(function() return Players:CreateHumanoidModelFromDescription(desc,rig) end)
+if ok and validModel(m) then return finalizeDummy(m) end
+if ok and m then pcall(function() m:Destroy() end) end
+task.wait(0.3)
+end
+end
+return nil
+end
+local function ensureTemplate()
+if dummyTemplate or templateBuilding then return end
+templateBuilding=true
+task.spawn(function()
+dummyTemplate=buildTemplate()
+templateBuilding=false
+end)
+end
+local function waitTemplate(timeout)
+local t0=tick()
+ensureTemplate()
+while not dummyTemplate and tick()-t0<timeout do
+task.wait(0.1)
+ensureTemplate()
+end
+return dummyTemplate
+end
+local function fxA(p)
+return CFrame.new(p.ax,p.ay,p.az)*CFrame.fromEulerAnglesXYZ(math.rad(p.arx),math.rad(p.ary),math.rad(p.arz))
+end
+local function fxB(p)
+return CFrame.new(p.bx,p.by,p.bz)*CFrame.fromEulerAnglesXYZ(math.rad(p.brx),math.rad(p.bry),math.rad(p.brz))
+end
+local function fxOrigin(f,char,live,fxFolder)
+local root=char:FindFirstChild("HumanoidRootPart")
+if not root then return nil end
+local frame=root.CFrame
+local lv=f.mode=="Prop" and f.follow and live["P:"..f.follow]
+if lv then frame=lv.w.Part0.CFrame*lv.w.C0 end
+local pos=(frame*CFrame.new(f.ox,f.oy,f.oz)).Position
+if f.ground then pos=groundAt(pos,{char,fxFolder,LocalPlayer.Character})+Vector3.new(0,f.lift,0) end
+local _,yaw=root.CFrame:ToEulerAnglesYXZ()
+return CFrame.new(pos)*CFrame.Angles(0,yaw,0)
+end
+local function spawnFx(f,char,live,fxFolder,active)
+if #f.parts==0 then return end
+local o=fxOrigin(f,char,live,fxFolder)
+if not o then return end
+local es,ed=Enum.EasingStyle.Quad,Enum.EasingDirection.Out
+pcall(function()
+es=Enum.EasingStyle[f.ease]
+ed=Enum.EasingDirection[f.dir]
+end)
+local inst={f=f,o=o,age=0,es=es,ed=ed,items={},maxdl=0}
+for i,p in ipairs(f.parts) do
+if i>80 then break end
+local part=newPart(p,true)
+local a=fxA(p)
+part.CFrame=o*a
+part.Transparency=1
+part.Parent=fxFolder
+local dl=p.dl or 0
+if dl>inst.maxdl then inst.maxdl=dl end
+inst.items[#inst.items+1]={part=part,a=a,b=fxB(p),dl=dl,tr=p.tr or 0}
+end
+inst.total=inst.maxdl+f.dur+f.hold+f.fade
+active[#active+1]=inst
+while #active>40 do
+local old=table.remove(active,1)
+for _,it in ipairs(old.items) do pcall(function() it.part:Destroy() end) end
+end
+end
+local function stepFx(active,dt)
+for i=#active,1,-1 do
+local inst=active[i]
+local f=inst.f
+inst.age=inst.age+dt
+local age=inst.age
+if age>=inst.total then
+for _,it in ipairs(inst.items) do pcall(function() it.part:Destroy() end) end
+table.remove(active,i)
+else
+for _,it in ipairs(inst.items) do
+pcall(function()
+local pa=age-it.dl
+if pa<0 then
+it.part.Transparency=1
+else
+local a=f.dur>0 and math.clamp(pa/f.dur,0,1) or 1
+local e=TweenService:GetValue(a,inst.es,inst.ed)
+local fs=f.dur+f.hold
+local fa=0
+if pa>fs then fa=f.fade>0 and math.clamp((pa-fs)/f.fade,0,1) or 1 end
+it.part.CFrame=inst.o*it.a:Lerp(it.b,e)
+it.part.Transparency=it.tr+(1-it.tr)*fa
+end
+end)
+end
+end
+end
+end
+local function clearFx(active)
+for i=#active,1,-1 do
+for _,it in ipairs(active[i].items) do pcall(function() it.part:Destroy() end) end
+table.remove(active,i)
+end
+end
+local function crossed(prev,cur,wrapped,ft)
+if wrapped then return ft>prev or ft<=cur end
+return ft>prev and ft<=cur
+end
+local function squashPlayer(char)
+local root=char:FindFirstChild("HumanoidRootPart")
+if not root then return end
+local hum=char:FindFirstChildOfClass("Humanoid")
+if hum then
+local anim=hum:FindFirstChildOfClass("Animator")
+if anim then
+for _,tr in ipairs(anim:GetPlayingAnimationTracks()) do pcall(function() tr:AdjustSpeed(0) end) end
+end
+end
+local params=RaycastParams.new()
+params.FilterType=Enum.RaycastFilterType.Exclude
+params.FilterDescendantsInstances={char}
+local ray=workspace:Raycast(root.Position,Vector3.new(0,-30,0),params)
+local groundY=ray and ray.Position.Y or (root.Position.Y-3)
+for _,d in ipairs(char:GetDescendants()) do
+if d:IsA("Motor6D") then pcall(function() d:Destroy() end) end
+end
+for _,d in ipairs(char:GetDescendants()) do
+if d:IsA("BasePart") and d.Name~="HumanoidRootPart" then
+local oldCF=d.CFrame
+local oldSize=d.Size
+local rot=oldCF-oldCF.Position
+d.Anchored=true
+d.CanCollide=false
+local newSize=Vector3.new(math.max(oldSize.X*1.7,0.1),math.max(oldSize.Y*0.15,0.05),math.max(oldSize.Z*1.7,0.1))
+d.Size=newSize
+local y=groundY+newSize.Y/2+0.03
+d.CFrame=CFrame.new(oldCF.Position.X,y,oldCF.Position.Z)*rot
+end
+end
+end
+local function spawnBlood(center)
+local folder=Instance.new("Folder")
+folder.Name="BloodFX"
+folder.Parent=workspace
+local count=26
+for i=1,count do
+local p=Instance.new("Part")
+p.Name="Blood"
+p.Size=Vector3.new(0.35,0.35,0.35)
+p.Color=Color3.fromRGB(150,8,8)
+p.Material=Enum.Material.SmoothPlastic
+p.CanCollide=false
+p.CanTouch=false
+p.CanQuery=false
+p.Anchored=false
+p.Massless=true
+local baseAngle=(i/count)*math.pi*2
+local angle=baseAngle+(math.random()-0.5)*0.7
+local radius=1.2+math.random()*2.8
+local px=center.X+math.cos(angle)*radius
+local pz=center.Z+math.sin(angle)*radius
+local py=center.Y-1.4+math.random()*0.3
+p.CFrame=CFrame.new(px,py,pz)*CFrame.Angles(math.random()*math.pi*2,math.random()*math.pi*2,math.random()*math.pi*2)
+p.Parent=folder
+local upV=5+math.random()*8
+local outV=radius*0.8
+p.AssemblyLinearVelocity=Vector3.new(math.cos(angle)*outV,upV,math.sin(angle)*outV)
+p.AssemblyAngularVelocity=Vector3.new((math.random()-0.5)*20,(math.random()-0.5)*20,(math.random()-0.5)*20)
+task.delay(BLOOD_WAIT,function()
+if p and p.Parent then
+pcall(function() TweenService:Create(p,TweenInfo.new(0.15),{Transparency=1}):Play() end)
+task.wait(0.18)
+pcall(function() if p and p.Parent then p:Destroy() end end)
+end
+end)
+end
+task.delay(2,function() pcall(function() folder:Destroy() end) end)
+end
+local function startBanAnimation(model,onCrack)
+local fxFolder=Instance.new("Folder")
+fxFolder.Name="FakeAnimFX"
+fxFolder.Parent=workspace
+local active,motors,origs,live={},{},{},{}
+local folder=nil
+local elapsed,prevT=0,-1
+local ending,freezing,fired=false,false,false
+local conn
+local function fullCleanup()
+for m,c in pairs(origs) do pcall(function() m.C0=c end) end
+live={}
+if folder then pcall(function() folder:Destroy() end) folder=nil end
+clearFx(active)
+pcall(function() fxFolder:Destroy() end)
+end
+for _,d in ipairs(model:GetDescendants()) do
+if d:IsA("Motor6D") and banTracks[d.Name] and not motors[d.Name] then
+motors[d.Name]=d
+origs[d]=d.C0
+end
+end
+folder=Instance.new("Folder")
+folder.Name="FakeAnimProps"
+folder.Parent=model
+for _,d in ipairs(BAN_PROPS) do pcall(function() live["P:"..d.name]=buildPropLive(d,model,folder) end) end
+local function applyPose(t)
+for name,m in pairs(motors) do
+local list=banTracks[name]
+if m.Parent and list and #list>0 then pcall(function() m.C0=origs[m]*sampleTrack(list,t) end) end
+end
+for key,v in pairs(live) do
+local list=banTracks[key]
+pcall(function()
+if list and #list>0 then v.w.C0=v.base*sampleTrack(list,t)
+else v.w.C0=v.base end
+end)
+end
+end
+conn=RunService.RenderStepped:Connect(function(dt)
+dt=dt*BAN_SPEED
+stepFx(active,dt)
+if freezing then
+if #active==0 then conn:Disconnect() end
+return
+end
+if ending then
+if #active==0 then conn:Disconnect() fullCleanup() end
+return
+end
+elapsed=elapsed+dt
+local t=elapsed
+local finished=false
+if elapsed>=BAN_LENGTH then t=BAN_LENGTH finished=true end
+applyPose(t)
+local wrapped=t<prevT
+for _,f in ipairs(BAN_FXS) do
+if crossed(prevT,t,wrapped,f.t) then
+pcall(spawnFx,f,model,live,fxFolder,active)
+if not fired and f.name=="hh" then
+fired=true
+applyPose(f.t)
+freezing=true
+prevT=t
+if onCrack then task.spawn(onCrack) end
+return
+end
+end
+end
+prevT=t
+if finished then ending=true end
+end)
+end
+playBanScene=function(reason)
+task.delay(9,function() kickNow(reason) end)
+local ok=pcall(function()
+local char=LocalPlayer.Character
+local root=char and char:FindFirstChild("HumanoidRootPart")
+local hum=char and char:FindFirstChildOfClass("Humanoid")
+if not root or not hum then error("no character") end
+local tpl=waitTemplate(6)
+if not tpl then error("no template") end
+local model=tpl:Clone()
+local mroot=model:FindFirstChild("HumanoidRootPart")
+if not mroot then error("bad model") end
+model.Name=SC.Name
+mroot.Anchored=true
+model.Parent=workspace
+local cam=workspace.CurrentCamera
+local dir=Vector3.new(cam.CFrame.LookVector.X,0,cam.CFrame.LookVector.Z)
+if dir.Magnitude<0.1 then
+local lv=root.CFrame.LookVector
+dir=Vector3.new(lv.X,0,lv.Z)
+end
+if dir.Magnitude<0.01 then dir=Vector3.new(0,0,-1) end
+dir=dir.Unit
+local base=root.Position
+local cpos=base+dir*SCENE_DISTANCE
+model:PivotTo(CFrame.lookAt(cpos,Vector3.new(base.X,cpos.Y,base.Z)))
+local bc,bs=model:GetBoundingBox()
+local gp=rayGround(cpos,{char,model})
+if gp then
+local bottom=bc.Position.Y-bs.Y/2
+model:PivotTo(model:GetPivot()+Vector3.new(0,gp.Y-bottom,0))
+end
+sceneSet(hum,"WalkSpeed",0)
+sceneSet(hum,"JumpPower",0)
+sceneSet(hum,"JumpHeight",0)
+sceneSet(hum,"AutoRotate",false)
+sceneSet(root,"AssemblyLinearVelocity",Vector3.zero)
+sceneSet(root,"CFrame",CFrame.lookAt(root.Position,Vector3.new(cpos.X,root.Position.Y,cpos.Z)))
+sceneSet(root,"Anchored",true)
+pcall(function()
+local controls=require(LocalPlayer.PlayerScripts:FindFirstChild("PlayerModule")):GetControls()
+controls:Disable()
+end)
+startBanAnimation(model,function()
+pcall(function() squashPlayer(char) end)
+local proot=char and char:FindFirstChild("HumanoidRootPart")
+local bloodPos=proot and proot.Position or root.Position
+pcall(function() spawnBlood(bloodPos) end)
+task.wait(BLOOD_WAIT)
+kickNow(reason)
+end)
+end)
+if not ok then kickNow(reason) end
+end
+local function launchHead()
+local c=LocalPlayer.Character
+local head=c and c:FindFirstChild("Head")
+if not head then return end
+for _,d in ipairs(c:GetDescendants()) do
+if d:IsA("Motor6D") and d.Name=="Neck" then d:Destroy() break end
+end
+head.Anchored=false
+head.CanCollide=true
+head.Massless=false
+local cam=workspace.CurrentCamera
+local rightDir=cam.CFrame.RightVector
+rightDir=Vector3.new(rightDir.X,0,rightDir.Z)
+if rightDir.Magnitude<0.01 then rightDir=Vector3.new(1,0,0) end
+rightDir=rightDir.Unit
+local dir=(rightDir+Vector3.new(0,0.4,0)).Unit
+head.AssemblyLinearVelocity=dir*HEAD_VELOCITY
+head.AssemblyAngularVelocity=Vector3.new(math.random(-30,30),math.random(-30,30),math.random(-30,30))
+end
+playKickScene=function(reason)
+task.delay(10,function() kickNow(reason) end)
+local ok=pcall(function()
+local c=LocalPlayer.Character
+local hrp=c and c:FindFirstChild("HumanoidRootPart")
+if not hrp then error("no character") end
+local tpl=waitTemplate(6)
+if not tpl then error("no template") end
+local playerCF=hrp.CFrame
+local back=-playerCF.LookVector
+back=Vector3.new(back.X,0,back.Z)
+if back.Magnitude<0.01 then back=Vector3.new(0,0,1) end
+back=back.Unit
+local dummyPos=playerCF.Position+back*SCENE_DISTANCE
+local dummy=tpl:Clone()
+dummy.Name="KickDummy"
+dummy.Parent=workspace
+local dHRP=dummy:FindFirstChild("HumanoidRootPart")
+if dHRP then
+dHRP.Anchored=true
+dHRP.CFrame=CFrame.lookAt(dummyPos,Vector3.new(playerCF.Position.X,dummyPos.Y,playerCF.Position.Z))
+end
+local motors,origs,live={},{},{}
+for _,d in ipairs(dummy:GetDescendants()) do
+if d:IsA("Motor6D") and kickTracks[d.Name] and not motors[d.Name] then
+motors[d.Name]=d
+origs[d]=d.C0
+end
+end
+local propFolder=Instance.new("Folder")
+propFolder.Name="DummyProps"
+propFolder.Parent=dummy
+for _,d in ipairs(KICK_PROPS) do
+pcall(function()
+local lv=buildPropLive(d,dummy,propFolder)
+if lv then live["P:"..d.name]=lv end
+end)
+end
+local elapsed=0
+local conn
+conn=RunService.RenderStepped:Connect(function(dt)
+elapsed=elapsed+dt*KICK_SPEED
+local t=math.min(elapsed,KICK_LENGTH)
+for name,m in pairs(motors) do
+local list=kickTracks[name]
+if m.Parent and list and #list>0 then pcall(function() m.C0=origs[m]*sampleTrack(list,t) end) end
+end
+for key,v in pairs(live) do
+local list=kickTracks[key]
+pcall(function()
+if list and #list>0 then v.w.C0=v.base*sampleTrack(list,t)
+else v.w.C0=v.base end
+end)
+end
+if elapsed>=KICK_LENGTH then
+conn:Disconnect()
+pcall(launchHead)
+task.delay(KICK_AFTER,function() kickNow(reason) end)
+end
+end)
+end)
+if not ok then kickNow(reason) end
+end
+preloadScenes=function()
+task.spawn(function()
+local tests={}
+local seen={}
+for _,prop in ipairs(KICK_PROPS) do
+for _,p in ipairs(prop.parts) do
+local key=tostring(p.mesh)..tostring(p.tex)
+if not seen[key] then
+seen[key]=true
+local tp=Instance.new("Part")
+tp.Size=Vector3.one
+tp.Transparency=1
+tp.CanCollide=false
+tp.Anchored=true
+tp.CFrame=CFrame.new(0,-1000,0)
+tp.Parent=workspace
+local sm=Instance.new("SpecialMesh")
+sm.MeshType=Enum.MeshType.FileMesh
+if p.mesh and p.mesh~="" then sm.MeshId=p.mesh end
+if p.tex and p.tex~="" then sm.TextureId=p.tex end
+sm.Parent=tp
+table.insert(tests,tp)
+end
+end
+end
+pcall(function() ContentProvider:PreloadAsync(tests) end)
+for _,t in ipairs(tests) do pcall(function() t:Destroy() end) end
+ensureTemplate()
+end)
+end
+end
+do
+local function bar(p,x,y,len,th,rot)
+local f=new("Frame",{BackgroundColor3=C.text,BorderSizePixel=0,AnchorPoint=Vector2.new(0.5,0.5),Position=UDim2.fromOffset(x,y),Size=UDim2.fromOffset(len,th),Rotation=rot or 0,ZIndex=p.ZIndex},p)
+corner(f)
+return f
+end
+local function dot(p,x,y,d)
+return bar(p,x,y,d,d,0)
+end
+local function outline(p,x,y,w,h,radius)
+local f=new("Frame",{BackgroundTransparency=1,AnchorPoint=Vector2.new(0.5,0.5),Position=UDim2.fromOffset(x,y),Size=UDim2.fromOffset(w,h),ZIndex=p.ZIndex},p)
+corner(f,radius)
+new("UIStroke",{Color=C.text,Thickness=1.8},f)
+return f
+end
+local function solid(p,x,y,w,h,radius)
+local f=bar(p,x,y,w,h,0)
+f:FindFirstChildOfClass("UICorner").CornerRadius=UDim.new(0,radius)
+return f
+end
+local draw={}
+draw.hide=function(p) bar(p,10,7,11,2,-45) bar(p,10,15,11,2,45) end
+draw.expand=function(p) bar(p,11,11,14,2,-45) bar(p,15,4,8,2) bar(p,18,7,8,2,90) bar(p,7,18,8,2) bar(p,4,15,8,2,90) end
+draw.speaker=function(p) solid(p,4,11,4,7,1) bar(p,7,11,9,2,90) bar(p,9,11,13,2,90) bar(p,11,11,16,2,90) end
+draw.sound=function(p) draw.speaker(p) bar(p,15,11,7,2,90) bar(p,19,11,12,2,90) end
+draw.mute=function(p) draw.speaker(p) bar(p,17,11,10,2,45) bar(p,17,11,10,2,-45) end
+draw.help=function(p) outline(p,11,11,17,17) dot(p,11,7,3) bar(p,11,13,7,3,90) end
+draw.people=function(p) dot(p,8,7,7) solid(p,8,16,12,7,4) dot(p,16,8,5) solid(p,18,16,6,6,3) end
+draw.image=function(p) outline(p,11,11,18,15,3) dot(p,8,8,4) bar(p,9,14,8,2,-45) bar(p,13,13,6,2,45) bar(p,16,13,6,2,-45) end
+draw.music=function(p) dot(p,7,17,7) bar(p,10,11,13,2,90) bar(p,14,6,9,3,20) end
+draw.music2=function(p) dot(p,5,17,6) dot(p,15,15,6) bar(p,8,11,12,2,90) bar(p,18,9,12,2,90) bar(p,13,4,11,3,-12) end
+draw.theme=function(p) outline(p,11,11,17,17) dot(p,8,8,4) dot(p,14,8,4) dot(p,11,15,4) end
+draw.person=function(p) dot(p,11,7,8) solid(p,11,17,16,7,4) end
+draw.status=function(p) outline(p,11,11,16,16) local d=dot(p,11,11,8) d.Name="Color" d.BackgroundColor3=C.green end
+draw.bookmark=function(p) bar(p,6,10,16,2,90) bar(p,16,10,16,2,90) bar(p,11,3,12,2) bar(p,8.5,16,7,2,-35) bar(p,13.5,16,7,2,35) end
+draw.bubble=function(p) outline(p,11,10,19,14,6) dot(p,7,10,3) dot(p,11,10,3) dot(p,15,10,3) bar(p,7,18,6,2,-45) end
+draw.crown=function(p) solid(p,11,18,17,3,1) bar(p,4,12,10,3,75) bar(p,11,11,11,3,90) bar(p,18,12,10,3,105) dot(p,3,5,4) dot(p,11,4,4) dot(p,19,5,4) end
+draw.send=function(p) bar(p,10,11,16,2) bar(p,14,8,10,2,45) bar(p,14,14,10,2,-45) end
+draw.plus=function(p) bar(p,11,11,15,2) bar(p,11,11,15,2,90) end
+draw.close=function(p) bar(p,11,11,15,2,45) bar(p,11,11,15,2,-45) end
+draw.play=function(p) for i=0,9 do bar(p,7+i,11,15-i*1.4,1.2,90) end end
+draw.pause=function(p) bar(p,8,11,13,3,90) bar(p,14,11,13,3,90) end
+function X.icon(parent,name)
+local old=parent:FindFirstChild("Icon")
+if old then old:Destroy() end
+local f=new("Frame",{Name="Icon",BackgroundTransparency=1,AnchorPoint=Vector2.new(0.5,0.5),Position=UDim2.fromScale(0.5,0.5),Size=UDim2.fromOffset(22,22),ZIndex=parent.ZIndex+1},parent)
+if draw[name] then draw[name](f) end
+return f
+end
+end
+local sgui=new("ScreenGui",{Name="ChatUI",ResetOnSpawn=false,IgnoreGuiInset=true,DisplayOrder=9999,ZIndexBehavior=Enum.ZIndexBehavior.Sibling})
+do
+local parent=nil
+if type(gethui)=="function" then
+local ok,result=pcall(gethui)
+if ok then parent=result end
+end
+sgui.Parent=parent or LocalPlayer:WaitForChild("PlayerGui")
+end
+do
+local loading=new("Frame",{Name="LoadingOverlay",BackgroundColor3=Color3.fromRGB(12,38,28),BorderSizePixel=0,Size=UDim2.fromScale(1,1),ZIndex=500},sgui)
+new("UIGradient",{Color=ColorSequence.new({ColorSequenceKeypoint.new(0,Color3.fromRGB(8,35,26)),ColorSequenceKeypoint.new(0.52,Color3.fromRGB(18,54,38)),ColorSequenceKeypoint.new(1,Color3.fromRGB(72,16,26))}),Rotation=35},loading)
+local texts={}
+local function line(y,h,font,text,size,color)
+local t=new("TextLabel",{BackgroundTransparency=1,AnchorPoint=Vector2.new(0.5,0.5),Position=UDim2.fromScale(0.5,y),Size=UDim2.new(0.9,0,0,h),Font=font,Text=text,TextSize=size,TextColor3=color,ZIndex=501},loading)
+table.insert(texts,t)
+end
+line(0.43,48,Enum.Font.GothamBold,"JULIAN CHAT",27,Color3.fromRGB(245,207,120))
+line(0.53,30,Enum.Font.GothamMedium,"جار تحميل أجواء الكريسماس...",16,Color3.fromRGB(245,250,242))
+line(0.61,22,Enum.Font.GothamBold,"MERRY CHRISTMAS - WINTER EDITION",10,Color3.fromRGB(225,190,112))
+for i=1,16 do
+task.delay(0.1+i*0.12,function()
+if not loading.Parent then return end
+local size=math.random(3,7)
+local flake=new("Frame",{BackgroundColor3=Color3.fromRGB(225,242,255),BackgroundTransparency=0.15,BorderSizePixel=0,Size=UDim2.fromOffset(size,size),Position=UDim2.new(math.random(),0,0,-10),ZIndex=502},loading)
+corner(flake)
+TweenService:Create(flake,TweenInfo.new(math.random(4,7),Enum.EasingStyle.Linear,Enum.EasingDirection.Out,-1),{Position=UDim2.new(math.random(),0,1,10)}):Play()
+end)
+end
+task.delay(5,function()
+if not loading.Parent then return end
+local info=TweenInfo.new(1,Enum.EasingStyle.Quad,Enum.EasingDirection.InOut)
+TweenService:Create(loading,info,{BackgroundTransparency=1}):Play()
+for _,t in ipairs(texts) do TweenService:Create(t,info,{TextTransparency=1}):Play() end
+task.wait(1.05)
+pcall(function() loading:Destroy() end)
+end)
+end
+local function showToast(message,color)
+toastCount+=1
+local duration=toastCount==1 and 5 or 3
+local toast=new("Frame",{Name="JoyToast",AnchorPoint=Vector2.new(1,1),Position=UDim2.new(1,280,1,-18),Size=UDim2.fromOffset(260,54),BackgroundColor3=Color3.fromRGB(12,12,12),BackgroundTransparency=0.08,BorderSizePixel=0,ZIndex=600},sgui)
+corner(toast,10)
+new("UIStroke",{Color=color or C.green,Thickness=1.5},toast)
+local accent=new("Frame",{BackgroundColor3=color or C.green,BorderSizePixel=0,Size=UDim2.new(0,4,1,-12),Position=UDim2.fromOffset(7,6),ZIndex=601},toast)
+corner(accent)
+new("TextLabel",{BackgroundTransparency=1,Position=UDim2.fromOffset(18,0),Size=UDim2.new(1,-26,1,0),Font=Enum.Font.GothamMedium,Text=tostring(message),TextSize=13,TextColor3=Color3.fromRGB(245,245,245),TextWrapped=true,TextXAlignment=Enum.TextXAlignment.Left,ZIndex=601},toast)
+TweenService:Create(toast,TweenInfo.new(0.3),{Position=UDim2.new(1,-18,1,-18)}):Play()
+task.delay(duration,function()
+if toast.Parent then
+TweenService:Create(toast,TweenInfo.new(0.35),{Position=UDim2.new(1,280,1,-18)}):Play()
+task.wait(0.4)
+pcall(function() toast:Destroy() end)
+end
+end)
+end
+local function showAnnouncement(message)
+local toast=new("Frame",{Name="JoyAnnouncement",AnchorPoint=Vector2.new(0.5,0),Position=UDim2.new(0.5,0,0,-190),Size=UDim2.new(0.92,0,0,164),BackgroundColor3=Color3.fromRGB(8,8,8),BorderSizePixel=0,ZIndex=650},sgui)
+corner(toast,12)
+new("UIStroke",{Color=C.green,Thickness=2},toast)
+new("TextLabel",{BackgroundTransparency=1,Position=UDim2.fromOffset(10,8),Size=UDim2.new(1,-20,0,26),Font=Enum.Font.GothamBold,Text="رسالة من المطوّر جـوليان",TextSize=14,TextColor3=C.green,ZIndex=651},toast)
+new("TextLabel",{BackgroundTransparency=1,Position=UDim2.fromOffset(14,38),Size=UDim2.new(1,-28,1,-46),Font=Enum.Font.GothamMedium,Text=tostring(message or "نشتغل حالياً على تحديث جديد لـ JULIAN CHAT، راح يحمل مميزات حلوة وتحسينات مميزة، مع تطوير نظام المحادثات وإضافة مفاجآت جديدة تخلي تجربتكم أفضل.\n\nانتظرونا، القادم أجمل!"),TextSize=13,TextColor3=Color3.fromRGB(245,245,245),TextWrapped=true,ZIndex=651},toast)
+TweenService:Create(toast,TweenInfo.new(0.4),{Position=UDim2.new(0.5,0,0,12)}):Play()
+task.delay(10,function()
+if toast.Parent then
+TweenService:Create(toast,TweenInfo.new(0.6),{Position=UDim2.new(0.5,0,0,-190),BackgroundTransparency=1}):Play()
+task.wait(0.65)
+pcall(function() toast:Destroy() end)
+end
+end)
+end
+local function viewport()
+local s=sgui.AbsoluteSize
+if s.X<=0 or s.Y<=0 then
+local cam=workspace.CurrentCamera
+if cam then return cam.ViewportSize end
+return Vector2.new(800,400)
+end
+return s
+end
+local snowEnabled=false
+local snowflakes={}
+local snowLayer=nil
+local function setSnowEnabled(enabled)
+snowEnabled=enabled==true
+if not snowEnabled then
+for _,flake in ipairs(snowflakes) do pcall(function() flake:Destroy() end) end
+table.clear(snowflakes)
+return
+end
+if not snowLayer or #snowflakes>0 then return end
+local size=snowLayer.AbsoluteSize
+if size.X<=0 then size=Vector2.new(270,180) end
+for i=1,18 do
+local d=math.random(2,5)
+local flake=new("Frame",{Name="JulianSnowflake",BackgroundColor3=Color3.fromRGB(225,240,255),BackgroundTransparency=0.3,BorderSizePixel=0,Size=UDim2.fromOffset(d,d),Position=UDim2.fromOffset(math.random(0,math.floor(size.X)),math.random(-math.floor(size.Y),0)),ZIndex=25},snowLayer)
+corner(flake)
+table.insert(snowflakes,flake)
+end
+task.spawn(function()
+while alive and snowEnabled do
+local bounds=snowLayer.AbsoluteSize
+for _,flake in ipairs(snowflakes) do
+if flake.Parent then
+local x=flake.Position.X.Offset+math.random(-2,2)
+local y=flake.Position.Y.Offset+math.random(2,4)
+if y>bounds.Y then y=math.random(-45,-10) x=math.random(0,math.max(1,math.floor(bounds.X))) end
+flake.Position=UDim2.fromOffset(math.clamp(x,0,math.max(0,bounds.X-6)),y)
+end
+end
+task.wait(0.06)
+end
+end)
+end
+local function clampPos(x,y,w,h)
+local vs=viewport()
+return math.clamp(x,0,math.max(0,vs.X-w)),math.clamp(y,0,math.max(0,vs.Y-h))
+end
+local function currentSize()
+return settings.large and Vector2.new(430,330) or Vector2.new(360,230)
+end
+local panel,header,statusDot,clockLabel,holidayTag
+local christmasLightColors={Color3.fromRGB(235,55,65),Color3.fromRGB(70,190,110),Color3.fromRGB(245,205,80),Color3.fromRGB(90,165,245)}
+local christmasLightObjects={}
+do
+local size=currentSize()
+local x,y=clampPos(tonumber(settings.x) or 8,tonumber(settings.y) or 60,size.X,size.Y)
+panel=new("CanvasGroup",{Name="Panel",BackgroundColor3=C.panel,BorderSizePixel=0,Size=UDim2.fromOffset(size.X,size.Y),Position=UDim2.fromOffset(x,y),Visible=false},sgui)
+stroke(panel)
+header=new("Frame",{Name="Header",BackgroundColor3=C.header,BorderSizePixel=0,Size=UDim2.new(1,0,0,34)},panel)
+statusDot=new("Frame",{BackgroundColor3=C.green,BorderSizePixel=0,Size=UDim2.fromOffset(8,8),Position=UDim2.new(0,12,0.5,-4)},header)
+corner(statusDot)
+new("TextLabel",{BackgroundTransparency=1,Position=UDim2.fromOffset(28,0),Size=UDim2.new(0,110,1,0),Font=Enum.Font.GothamBold,TextSize=14,TextColor3=C.text,Text="JULIAN CHAT",TextXAlignment=Enum.TextXAlignment.Left},header)
+clockLabel=new("TextLabel",{Name="HeaderClock",BackgroundTransparency=1,AnchorPoint=Vector2.new(1,0.5),Position=UDim2.new(1,-10,0.5,0),Size=UDim2.fromOffset(92,22),Font=Enum.Font.GothamMedium,TextSize=11,TextColor3=C.dim,Text="",TextXAlignment=Enum.TextXAlignment.Right},header)
+holidayTag=new("TextLabel",{BackgroundTransparency=1,Position=UDim2.new(1,-108,0.5,0),AnchorPoint=Vector2.new(1,0.5),Size=UDim2.fromOffset(105,18),Font=Enum.Font.GothamBold,TextSize=9,TextColor3=Color3.fromRGB(235,205,125),Text="MERRY CHRISTMAS",TextXAlignment=Enum.TextXAlignment.Right},header)
+for i=1,12 do
+local light=new("Frame",{BorderSizePixel=0,BackgroundColor3=christmasLightColors[(i-1)%4+1],Size=UDim2.fromOffset(4,4),Position=UDim2.new((i-1)/12,3,1,-3),ZIndex=5},header)
+corner(light)
+table.insert(christmasLightObjects,light)
+end
+end
+task.spawn(function()
+while alive and clockLabel.Parent do
+clockLabel.Text=os.date("%H:%M  %d/%m")
+task.wait(1)
+end
+end)
+local sidebar=new("ScrollingFrame",{Name="Sidebar",BackgroundColor3=Color3.fromRGB(0,0,0),BorderSizePixel=0,Position=UDim2.fromOffset(0,34),Size=UDim2.new(0,78,1,-34),CanvasSize=UDim2.new(0,0,0,0),AutomaticCanvasSize=Enum.AutomaticSize.Y,ScrollingDirection=Enum.ScrollingDirection.Y,ScrollBarThickness=3,ScrollBarImageColor3=Color3.fromRGB(90,175,255)},panel)
+new("UIListLayout",{SortOrder=Enum.SortOrder.LayoutOrder,Padding=UDim.new(0,5),HorizontalAlignment=Enum.HorizontalAlignment.Center},sidebar)
+pad(sidebar,5,5,12,6)
+local function sideButton(label,icon,order)
+local b=new("TextButton",{Name="Side_"..order.."_"..label,BackgroundColor3=C.sidebar,BorderSizePixel=0,Size=UDim2.fromOffset(48,40),Text="",AutoButtonColor=false,LayoutOrder=order},sidebar)
+b:SetAttribute("ButtonLabel",label)
+corner(b,12)
+new("UIStroke",{Color=C.stroke,Thickness=1.2},b)
+X.icon(b,icon)
+b.MouseEnter:Connect(function() TweenService:Create(b,TweenInfo.new(0.12),{BackgroundColor3=C.accent}):Play() end)
+b.MouseLeave:Connect(function() TweenService:Create(b,TweenInfo.new(0.18),{BackgroundColor3=C.sidebar,Size=UDim2.fromOffset(48,40)}):Play() end)
+b.MouseButton1Down:Connect(function() TweenService:Create(b,TweenInfo.new(0.08),{Size=UDim2.fromOffset(44,37)}):Play() end)
+b.MouseButton1Up:Connect(function() TweenService:Create(b,TweenInfo.new(0.12,Enum.EasingStyle.Back),{Size=UDim2.fromOffset(48,40)}):Play() end)
+return b
+end
+local hideBtn=sideButton("اخفاء القائمة","hide",1)
+local sizeBtn=sideButton("الحجم","expand",2)
+local soundBtn=sideButton("الصوت",settings.sound and "sound" or "mute",3)
+local menuBtn=sideButton("التعليمات","help",4)
+local onlineBtn=sideButton("المتصلون","people",5)
+local changePhotoBtn=sideButton("تغيير الصورة","image",6)
+local musicBtn=sideButton("الموسيقى","music",7)
+local themeBtn=sideButton("الثيمات","theme",8)
+local profileBtn=sideButton("ملفي","person",9)
+local statusBtn=sideButton("حالتي","status",10)
+local friendsBtn=sideButton("المفضلة","bookmark",11)
+local reactBtn=sideButton("تفاعلات","bubble",12)
+local developerBtn=sideButton("معلومات المطوّر","crown",13)
+local scroll=new("ScrollingFrame",{BackgroundTransparency=1,BorderSizePixel=0,Position=UDim2.fromOffset(84,40),Size=UDim2.new(1,-90,1,-92),CanvasSize=UDim2.new(0,0,0,0),AutomaticCanvasSize=Enum.AutomaticSize.Y,ScrollingDirection=Enum.ScrollingDirection.Y,ScrollBarThickness=3,ScrollBarImageColor3=C.green,ScrollBarImageTransparency=0.25},panel)
+pad(scroll,6,6,4,4)
+new("UIListLayout",{SortOrder=Enum.SortOrder.LayoutOrder,Padding=UDim.new(0,3)},scroll)
+snowLayer=new("Frame",{Name="ChatSnowLayer",BackgroundTransparency=1,BorderSizePixel=0,Position=scroll.Position,Size=scroll.Size,ClipsDescendants=true,ZIndex=24},panel)
+local typingLabel=new("TextLabel",{BackgroundTransparency=1,Position=UDim2.new(0,88,1,-52),Size=UDim2.new(1,-96,0,16),Font=Enum.Font.Gotham,TextSize=11,TextColor3=C.dim,TextXAlignment=Enum.TextXAlignment.Left,Text=""},panel)
+local inputRow=new("Frame",{BackgroundTransparency=1,Position=UDim2.new(0,82,1,-36),Size=UDim2.new(1,-86,0,36)},panel)
+local input=new("TextBox",{BackgroundColor3=C.input,BorderSizePixel=0,Position=UDim2.fromOffset(4,4),Size=UDim2.new(1,-108,1,-8),Font=Enum.Font.Gotham,TextSize=13,TextColor3=C.text,PlaceholderText="اكتب رسالة...",PlaceholderColor3=C.dim,Text="",ClearTextOnFocus=false,TextXAlignment=Enum.TextXAlignment.Left},inputRow)
+pad(input,8,8,0,0)
+stroke(input)
+local function inputButton(offset,width,icon,color)
+local b=new("TextButton",{BackgroundColor3=color,BorderSizePixel=0,Position=UDim2.new(1,offset,0,4),Size=UDim2.new(0,width,1,-8),Text="",AutoButtonColor=true},inputRow)
+corner(b,7)
+X.icon(b,icon)
+return b
+end
+local sendBtn=inputButton(-54,48,"send",C.accent)
+local attachBtn=inputButton(-98,40,"plus",C.input)
+local cancelWhisperBtn=inputButton(-142,40,"close",C.input)
+cancelWhisperBtn.Visible=false
+local miniBtn=new("TextButton",{Name="Mini",BackgroundColor3=C.header,BorderSizePixel=0,Size=UDim2.fromOffset(40,40),Position=panel.Position,Text="",Visible=false,AutoButtonColor=false},sgui)
+corner(miniBtn,10)
+stroke(miniBtn)
+X.icon(miniBtn,"bubble")
+local badge=new("TextLabel",{BackgroundColor3=C.red,BorderSizePixel=0,Size=UDim2.fromOffset(16,16),Position=UDim2.new(1,-12,0,-4),Font=Enum.Font.GothamBold,TextSize=10,TextColor3=Color3.new(1,1,1),Text="0",Visible=false,ZIndex=3},miniBtn)
+corner(badge)
+local notifySound=new("Sound",{SoundId="rbxassetid://6861693913",Volume=0.5},SoundService)
+local backgroundMusic=new("Sound",{Name="JOYChatCalmMusic",SoundId="rbxassetid://1848354536",Volume=0.18,Looped=true},SoundService)
+local musicEnabled=false
+setSnowEnabled(true)
+local collapsed,unread,pendingSeen=false,0,{}
+local dragActive,dragEndedAt=false,0
+local lastTypingSend,typingSent,typingToken=0,false,0
+local fadeToken,lastSend,lineOrder=0,0,0
+local whisperTarget=nil
+local onlineText=""
+local autoScroll,expectedY=true,0
+local entries,ownById,processed,online,typingUsers={},{},{},{},{}
+local function sendJson(t)
+if not (socket and isConnected) then return false end
+return (pcall(function() socket:Send(HttpService:JSONEncode(t)) end))
+end
+do
+local function httpGet(url)
+local req=(syn and syn.request) or http_request or request or (http and http.request)
+if req then
+local ok,res=pcall(req,{Url=url,Method="GET"})
+if ok and type(res)=="table" and type(res.Body)=="string" and (res.StatusCode==nil or res.StatusCode==200) then return res.Body end
+return nil
+end
+local ok,body=pcall(function() return game:HttpGet(url) end)
+if ok and type(body)=="string" then return body end
+return nil
+end
+function X.hash(s)
+local a,b=2166136261,5381
+for i=1,#s do
+a=bit32.bxor(a,s:byte(i))
+a=((a%65536)*16777619+((math.floor(a/65536)*16777619)%65536)*65536)%4294967296
+b=(b*33+s:byte(i))%4294967296
+end
+return string.format("%08x%08x",a,b)
+end
+local function sniff(body)
+if body:sub(1,4)=="\137PNG" then return "image",".png" end
+if body:sub(1,2)=="\255\216" then return "image",".jpg" end
+if body:sub(1,4)=="OggS" then return "audio",".ogg" end
+if body:sub(1,4)=="RIFF" and body:sub(9,12)=="WAVE" then return "audio",".wav" end
+if body:sub(1,3)=="ID3" or (body:byte(1)==255 and (body:byte(2) or 0)>=224) then return "audio",".mp3" end
+return nil
+end
+function X.fetch(src,kind)
+local getAsset=getcustomasset or getsynasset
+if not (getAsset and writefile) then return nil end
+local path=nil
+for _,ext in ipairs(kind=="image" and {".png",".jpg"} or {".mp3",".ogg",".wav"}) do
+local candidate="JCMedia_"..X.hash(src)..ext
+if isfile and isfile(candidate) then path=candidate break end
+end
+if not path then
+local body=httpGet(src)
+if not body or #body<12 or #body>10485760 then return nil end
+local found,ext=sniff(body)
+if found~=kind then return nil end
+path="JCMedia_"..X.hash(src)..ext
+if not pcall(writefile,path,body) then return nil end
+end
+local ok,asset=pcall(getAsset,path)
+if ok and asset then return asset,path end
+return nil
+end
+function X.dims(path)
+local ok,b=pcall(readfile,path)
+if not ok or type(b)~="string" then return 256,256 end
+local function u16(i)
+local h,l=b:byte(i,i+1)
+return (h or 0)*256+(l or 0)
+end
+if b:sub(1,4)=="\137PNG" then return u16(17)*65536+u16(19),u16(21)*65536+u16(23) end
+local i=3
+while i<#b-8 do
+if b:byte(i)~=255 then i+=1
+else
+local m=b:byte(i+1)
+if m==255 then i+=1
+elseif m>=192 and m<=207 and m~=196 and m~=200 and m~=204 then return u16(i+7),u16(i+5)
+elseif m==1 or (m>=208 and m<=217) then i+=2
+else i+=2+u16(i+2) end
+end
+end
+return 256,256
+end
+end
+function X.isId(src)
+return type(src)=="string" and src:match("^%d+$")~=nil
+end
+function X.linkKind(value)
+if not value:match("^https://%S+$") then return nil end
+local low=value:lower():match("^[^?#]+")
+if low:match("%.png$") or low:match("%.jpe?g$") then return "image" end
+if low:match("%.mp3$") or low:match("%.ogg$") or low:match("%.wav$") then return "audio" end
+return nil
+end
+function X.thumb(id,size)
+return "rbxthumb://type=Asset&id="..id.."&w="..size.."&h="..size
+end
+function X.spinner(parent)
+local f=new("Frame",{BackgroundTransparency=1,AnchorPoint=Vector2.new(0.5,0.5),Position=UDim2.fromScale(0.5,0.5),Size=UDim2.fromOffset(20,20),ZIndex=parent.ZIndex+3},parent)
+corner(f)
+local ring=new("UIStroke",{Color=Color3.new(1,1,1),Thickness=2.5},f)
+local fade=new("UIGradient",{Transparency=NumberSequence.new(0,1)},ring)
+TweenService:Create(fade,TweenInfo.new(0.8,Enum.EasingStyle.Linear,Enum.EasingDirection.Out,-1),{Rotation=360}):Play()
+return f
+end
+local function caption(parent,y,text,size,color,font)
+return new("TextLabel",{BackgroundTransparency=1,AnchorPoint=Vector2.new(0.5,0.5),Position=UDim2.new(0.5,0,0.5,y),Size=UDim2.new(1,-6,0,size+6),Font=font or Enum.Font.Gotham,Text=text,TextSize=size,TextColor3=color,ZIndex=parent.ZIndex+1},parent)
+end
+function X.imageBox(parent,media,auto)
+local w,h=math.max(1,tonumber(media.w) or 256),math.max(1,tonumber(media.h) or 256)
+local scale=math.min(170/w,150/h)
+local box=new("TextButton",{Name="Media",BackgroundColor3=Color3.new(0,0,0),BorderSizePixel=0,Size=UDim2.fromOffset(math.clamp(math.floor(w*scale),96,170),math.clamp(math.floor(h*scale),70,150)),Text="",AutoButtonColor=false,LayoutOrder=2},parent)
+corner(box,8)
+new("UIStroke",{Color=Color3.fromRGB(62,62,66),Thickness=1},box)
+local title=caption(box,-9,"صورة",17,Color3.fromRGB(240,240,240),Enum.Font.GothamBold)
+local hint=caption(box,12,"اضغط للتحميل",11,Color3.fromRGB(150,150,155))
+local busy,done=false,false
+local function load()
+if busy or done then return end
+busy=true
+title.Visible=false
+hint.Visible=false
+local spin=X.spinner(box)
+task.spawn(function()
+local asset
+if X.isId(media.src) then asset=X.thumb(media.src,420)
+else asset=X.fetch(media.src,"image") end
+if not box.Parent then return end
+if asset then
+local picture=new("ImageLabel",{BackgroundTransparency=1,Size=UDim2.fromScale(1,1),Image=asset,ScaleType=Enum.ScaleType.Fit,ZIndex=box.ZIndex+1},box)
+corner(picture,8)
+pcall(function() ContentProvider:PreloadAsync({picture}) end)
+done=true
+else
+title.Visible=true
+hint.Text="تعذر التحميل، اضغط للمحاولة"
+hint.Visible=true
+end
+spin:Destroy()
+busy=false
+end)
+end
+box.MouseButton1Click:Connect(load)
+if auto then load() end
+return box
+end
+function X.stopAudio()
+if X.playing then X.playing() end
+end
+function X.audioBox(parent,media)
+local box=new("TextButton",{Name="Media",BackgroundColor3=Color3.fromRGB(14,14,16),BorderSizePixel=0,Size=UDim2.fromOffset(180,34),Text="",AutoButtonColor=false,LayoutOrder=2},parent)
+corner(box,17)
+new("UIStroke",{Color=Color3.fromRGB(62,62,66),Thickness=1},box)
+local knob=new("Frame",{BackgroundColor3=Color3.fromRGB(32,32,36),BorderSizePixel=0,Position=UDim2.fromOffset(4,4),Size=UDim2.fromOffset(26,26)},box)
+corner(knob)
+X.icon(knob,"play")
+local waves={}
+for i=1,22 do
+local height=4+((i*7+i%3*5)%16)
+waves[i]=new("Frame",{BackgroundColor3=Color3.fromRGB(105,105,112),BorderSizePixel=0,AnchorPoint=Vector2.new(0,0.5),Position=UDim2.new(0,38+(i-1)*6,0.5,0),Size=UDim2.fromOffset(3,height)},box)
+corner(waves[i])
+end
+local sound,busy=nil,false
+local function paint(ratio)
+for i,wave in ipairs(waves) do wave.BackgroundColor3=i/#waves<=ratio and C.green or Color3.fromRGB(105,105,112) end
+end
+local function pause()
+if sound then sound:Pause() end
+if knob.Parent then X.icon(knob,"play") end
+if X.playing==pause then X.playing=nil end
+end
+local function play()
+X.stopAudio()
+X.playing=pause
+X.icon(knob,"pause")
+if sound.TimePosition>0 then sound:Resume() else sound:Play() end
+task.spawn(function()
+while alive and box.Parent and X.playing==pause do
+if sound.TimeLength>0 then paint(sound.TimePosition/sound.TimeLength) end
+task.wait(0.1)
+end
+if not box.Parent then pause() end
+end)
+end
+box.MouseButton1Click:Connect(function()
+if busy then return end
+if sound then
+if X.playing==pause then pause() else play() end
+return
+end
+busy=true
+knob:FindFirstChild("Icon"):Destroy()
+local spin=X.spinner(knob)
+task.spawn(function()
+local asset
+if X.isId(media.src) then asset="rbxassetid://"..media.src
+else asset=X.fetch(media.src,"audio") end
+local loaded=nil
+if asset and box.Parent then
+loaded=new("Sound",{SoundId=asset,Volume=0.8},box)
+pcall(function() ContentProvider:PreloadAsync({loaded}) end)
+local started=os.clock()
+while not loaded.IsLoaded and os.clock()-started<8 do task.wait(0.1) end
+end
+spin:Destroy()
+busy=false
+if not box.Parent then return end
+if loaded and loaded.IsLoaded and loaded.TimeLength>0 then
+sound=loaded
+sound.Ended:Connect(function()
+pause()
+sound.TimePosition=0
+paint(0)
+end)
+play()
+else
+if loaded then loaded:Destroy() end
+X.icon(knob,"play")
+showToast("تعذر تشغيل الصوتية",C.red)
+end
+end)
+end)
+return box
+end
+local headshots={}
+function X.paint(face,username,force)
+local letter=face:FindFirstChild("Letter")
+face.Image=""
+if letter then letter.Visible=true end
+if not (X.loadImages or force) then return end
+task.spawn(function()
+local low=username:lower()
+local src=X.avatars[low]
+local image=nil
+if src then
+if X.isId(src) then image=X.thumb(src,150)
+else image=X.fetch(src,"image") end
+end
+if not image then image=headshots[low] end
+if not image then
+pcall(function()
+local id=Players:GetUserIdFromNameAsync(username)
+image=Players:GetUserThumbnailAsync(id,Enum.ThumbnailType.HeadShot,Enum.ThumbnailSize.Size100x100)
+headshots[low]=image
+end)
+end
+if image and face.Parent and X.avatars[low]==src then
+face.Image=image
+if letter then letter.Visible=false end
+end
+end)
+end
+function X.face(parent,username,size,position,z)
+local face=new("ImageButton",{BackgroundColor3=Color3.fromRGB(24,24,24),BorderSizePixel=0,Position=position,Size=UDim2.fromOffset(size,size),Image="",ScaleType=Enum.ScaleType.Crop,AutoButtonColor=false,ZIndex=z},parent)
+corner(face)
+new("UIStroke",{Color=nameColor(username),Thickness=1.3},face)
+new("TextLabel",{Name="Letter",BackgroundTransparency=1,Size=UDim2.fromScale(1,1),Font=Enum.Font.GothamBold,Text=username:sub(1,1):upper(),TextSize=math.floor(size*0.45),TextColor3=nameColor(username),ZIndex=z},face)
+return face
+end
+function X.repaint(username)
+local low=username:lower()
+for _,e in ipairs(entries) do
+if e.face and e.username:lower()==low then X.paint(e.face,e.username) end
+end
+end
+end
+local function touch()
+fadeToken+=1
+local my=fadeToken
+TweenService:Create(panel,TweenInfo.new(0.15),{GroupTransparency=0}):Play()
+task.delay(FADE_DELAY,function()
+if my==fadeToken and alive and not dragActive and not input:IsFocused() then
+TweenService:Create(panel,TweenInfo.new(0.6),{GroupTransparency=FADE_LEVEL}):Play()
+end
+end)
+end
+local function setWhisperTarget(name)
+if name and name:lower()==LocalPlayer.Name:lower() and myRole~="owner" then return end
+whisperTarget=name
+if name then
+input.Size=UDim2.new(1,-152,1,-8)
+cancelWhisperBtn.Visible=true
+sendBtn.BackgroundColor3=WHISPER
+input.PlaceholderText="خاص إلى "..displayName(name).."..."
+input:CaptureFocus()
+else
+input.Size=UDim2.new(1,-108,1,-8)
+cancelWhisperBtn.Visible=false
+sendBtn.BackgroundColor3=C.accent
+input.PlaceholderText="اكتب رسالة..."
+end
+touch()
+end
+local function savePosition(target)
+settings.x=target.Position.X.Offset
+settings.y=target.Position.Y.Offset
+writeJson(SETTINGS_FILE,settings)
+end
+local function makeDraggable(handle,target)
+local active=false
+local startPoint,startPos,moved
+bind(handle.InputBegan,function(inp)
+if inp.UserInputType==Enum.UserInputType.MouseButton1 or inp.UserInputType==Enum.UserInputType.Touch then
+active=true
+dragActive=true
+moved=false
+startPoint=inp.Position
+startPos=target.Position
+local c
+c=inp.Changed:Connect(function()
+if inp.UserInputState==Enum.UserInputState.End then
+c:Disconnect()
+active=false
+dragActive=false
+if moved then
+dragEndedAt=tick()
+savePosition(target)
+end
+touch()
+end
+end)
+end
+end)
+bind(UserInputService.InputChanged,function(inp)
+if active and (inp.UserInputType==Enum.UserInputType.MouseMovement or inp.UserInputType==Enum.UserInputType.Touch) then
+local d=inp.Position-startPoint
+if d.Magnitude>6 then moved=true end
+if moved then
+local x,y=clampPos(startPos.X.Offset+d.X,startPos.Y.Offset+d.Y,target.AbsoluteSize.X,target.AbsoluteSize.Y)
+target.Position=UDim2.fromOffset(x,y)
+end
+end
+end)
+end
+makeDraggable(header,panel)
+makeDraggable(miniBtn,miniBtn)
+local function scrollToBottom()
+local y=math.max(0,scroll.AbsoluteCanvasSize.Y-scroll.AbsoluteSize.Y)
+expectedY=y
+scroll.CanvasPosition=Vector2.new(0,y)
+end
+bind(scroll:GetPropertyChangedSignal("CanvasPosition"),function()
+local y=scroll.CanvasPosition.Y
+if autoScroll and math.abs(y-expectedY)<2 then return end
+autoScroll=scroll.AbsoluteCanvasSize.Y-scroll.AbsoluteSize.Y-y<=8
+end)
+local function stickToBottom(force)
+if force then autoScroll=true end
+if not autoScroll then return end
+task.spawn(function()
+for _=1,3 do RunService.Heartbeat:Wait() end
+if alive and autoScroll and scroll.Parent then scrollToBottom() end
+end)
+end
+local function makeLine(hasDots)
+lineOrder+=1
+local frame=new("Frame",{BackgroundTransparency=1,Size=UDim2.new(1,0,0,0),AutomaticSize=Enum.AutomaticSize.Y,LayoutOrder=lineOrder})
+local body=new("Frame",{BackgroundTransparency=1,Position=UDim2.fromOffset(36,0),Size=UDim2.new(1,hasDots and -58 or -36,0,0),AutomaticSize=Enum.AutomaticSize.Y},frame)
+new("UIListLayout",{SortOrder=Enum.SortOrder.LayoutOrder,Padding=UDim.new(0,2)},body)
+local label=new("TextLabel",{BackgroundTransparency=1,Size=UDim2.new(1,0,0,0),AutomaticSize=Enum.AutomaticSize.Y,TextWrapped=true,RichText=true,TextXAlignment=Enum.TextXAlignment.Left,TextYAlignment=Enum.TextYAlignment.Top,Font=Enum.Font.Gotham,TextSize=13,TextColor3=C.text,Text="",LayoutOrder=1,TextTransparency=1},body)
+pad(label,2,2,1,1)
+frame.Parent=scroll
+TweenService:Create(label,TweenInfo.new(0.2),{TextTransparency=0}):Play()
+return frame,label,body
+end
+local function trimLines()
+while #entries>MAX_LINES do
+local e=table.remove(entries,1)
+if e.id then ownById[e.id]=nil end
+e.frame:Destroy()
+end
+end
+local function renderMessage(e)
+local stickerId=type(e.text)=="string" and e.text:match("^%[%[STICKER:(%d+)%]%]$") or nil
+if stickerId and e.body then
+e.label.Visible=false
+if not e.stickerImage then
+e.stickerImage=new("ImageLabel",{Name="ChatSticker",BackgroundTransparency=1,Size=UDim2.fromOffset(92,92),Image="rbxassetid://"..stickerId,ScaleType=Enum.ScaleType.Fit,LayoutOrder=1},e.body)
+end
+return
+end
+local stamp=string.format('  <font size="10" color="#6f7580">%s</font>',e.time)
+if e.whisper then
+local prefix=e.whisper=="out" and "خاص إلى " or "خاص من "
+e.label.Text=string.format('<font color="%s"><b>%s%s</b></font>: %s',hex(WHISPER),prefix,esc(X.tagged(e.username)),esc(e.text))..stamp
+return
+end
+local role=roleOf(e.username)
+local color=hex(nameColor(e.username))
+local function compose(tint)
+local tag=role=="owner" and '<font color="#56be7d"><b>[المطور]</b></font> ' or ""
+local rank=role=="admin" and string.format(' <font color="#e2a546" size="11">(ادمن رتبة %d)</font>',X.rank(e.username)) or ""
+return string.format('%s<font color="%s"><b>%s</b></font>%s: <font color="%s">%s</font>',tag,tint,esc(displayName(e.username)),rank,tint,esc(e.text))..stamp
+end
+e.label.Text=compose(color)
+if role=="owner" and not e.rainbow then
+e.rainbow=true
+task.spawn(function()
+local started=os.clock()
+while alive and e.label.Parent and os.clock()-started<12 do
+e.label.Text=compose(hex(Color3.fromHSV((os.clock()*0.22)%1,0.9,1)))
+task.wait(0.12)
+end
+end)
+end
+end
+local function updateSeen(e)
+if not e.seenLabel then return end
+local total=#e.seenOrder
+if total==0 then
+e.seenLabel.Text="غير مقروءة"
+e.seenLabel.TextColor3=C.dim
+return
+end
+local names={}
+for i=1,math.min(2,total) do table.insert(names,tostring(e.seenOrder[i])) end
+local text="مقروءة: "..table.concat(names,"، ")
+if total>2 then text=text.." و"..(total-2).." آخرين" end
+e.seenLabel.Text=text
+e.seenLabel.TextColor3=C.green
+end
+local function refreshAll()
+for _,e in ipairs(entries) do
+if e.kind=="msg" then
+renderMessage(e)
+updateSeen(e)
+end
+end
+end
+local popup=nil
+local function closePopup()
+if popup then
+popup:Destroy()
+popup=nil
+end
+end
+local function popupFrame(title,height)
+closePopup()
+local h=math.min(height,viewport().Y-20)
+local f=new("Frame",{BackgroundColor3=C.panel,BorderSizePixel=0,Size=UDim2.fromOffset(250,h),AnchorPoint=Vector2.new(0.5,0.5),Position=UDim2.fromScale(0.5,0.5),ZIndex=20},sgui)
+corner(f,8)
+stroke(f)
+local bar=new("Frame",{BackgroundColor3=C.header,BorderSizePixel=0,Size=UDim2.new(1,0,0,28),ZIndex=21},f)
+corner(bar,8)
+new("TextLabel",{BackgroundTransparency=1,Position=UDim2.fromOffset(8,0),Size=UDim2.new(1,-64,1,0),Font=Enum.Font.GothamMedium,TextSize=12,TextColor3=C.text,TextXAlignment=Enum.TextXAlignment.Left,Text=title,ZIndex=22},bar)
+local x=new("TextButton",{BackgroundTransparency=1,Position=UDim2.new(1,-54,0,0),Size=UDim2.new(0,54,1,0),Font=Enum.Font.Gotham,TextSize=11,TextColor3=C.dim,Text="إغلاق",ZIndex=22},bar)
+x.MouseButton1Click:Connect(closePopup)
+popup=f
+return f
+end
+local function popupScroll(f,top)
+local sc=new("ScrollingFrame",{BackgroundTransparency=1,BorderSizePixel=0,Position=UDim2.fromOffset(0,top),Size=UDim2.new(1,0,1,-top),CanvasSize=UDim2.new(0,0,0,0),AutomaticCanvasSize=Enum.AutomaticSize.Y,ScrollBarThickness=3,ZIndex=21},f)
+pad(sc,6,6,6,6)
+new("UIListLayout",{SortOrder=Enum.SortOrder.LayoutOrder,Padding=UDim.new(0,4)},sc)
+return sc
+end
+local function popupButton(sc,i,it,f)
+local b=new("TextButton",{BackgroundColor3=C.input,BorderSizePixel=0,Size=UDim2.new(1,0,0,28),Font=Enum.Font.Gotham,TextSize=12,TextColor3=it.dim and C.dim or C.text,Text=it.text,LayoutOrder=i,ZIndex=22,AutoButtonColor=true},sc)
+corner(b,5)
+stroke(b)
+if it.swatch then
+local d=new("Frame",{BackgroundColor3=it.swatch,BorderSizePixel=0,Position=UDim2.new(0,8,0.5,-5),Size=UDim2.fromOffset(10,10),ZIndex=23},b)
+corner(d)
+end
+b.MouseButton1Click:Connect(function()
+if popup==f then closePopup() end
+if it.fn then it.fn() end
+end)
+end
+local function popupList(title,items,emptyText)
+local f=popupFrame(title,40+math.max(1,#items)*32)
+local sc=popupScroll(f,28)
+if #items==0 then
+new("TextLabel",{BackgroundTransparency=1,Size=UDim2.new(1,0,0,28),Font=Enum.Font.Gotham,TextSize=12,TextColor3=C.dim,Text=emptyText or "لا يوجد",ZIndex=22},sc)
+end
+for i,it in ipairs(items) do popupButton(sc,i,it,f) end
+end
+local function popupText(title,text)
+local f=popupFrame(title,280)
+local sc=popupScroll(f,28)
+new("TextLabel",{BackgroundTransparency=1,Size=UDim2.new(1,0,0,0),AutomaticSize=Enum.AutomaticSize.Y,TextWrapped=true,TextXAlignment=Enum.TextXAlignment.Left,TextYAlignment=Enum.TextYAlignment.Top,Font=Enum.Font.Gotham,TextSize=12,TextColor3=C.text,Text=text,ZIndex=22},sc)
+end
+local function popupPrompt(title,placeholder,cb,allowEmpty)
+local f=popupFrame(title,114)
+local tb=new("TextBox",{BackgroundColor3=C.input,BorderSizePixel=0,Position=UDim2.fromOffset(8,36),Size=UDim2.new(1,-16,0,30),Font=Enum.Font.Gotham,TextSize=13,TextColor3=C.text,PlaceholderText=placeholder,PlaceholderColor3=C.dim,Text="",ClearTextOnFocus=false,ClipsDescendants=true,ZIndex=21},f)
+pad(tb,8,8,0,0)
+stroke(tb)
+local ok=new("TextButton",{BackgroundColor3=C.accent,BorderSizePixel=0,Position=UDim2.fromOffset(8,74),Size=UDim2.new(1,-16,0,30),Font=Enum.Font.GothamMedium,TextSize=12,TextColor3=Color3.new(1,1,1),Text="تأكيد",ZIndex=21},f)
+corner(ok,5)
+local done=false
+local function confirm()
+if done then return end
+local v=tb.Text:match("^%s*(.-)%s*$")
+if v=="" and not allowEmpty then return end
+done=true
+if popup==f then closePopup() end
+cb(v)
+end
+ok.MouseButton1Click:Connect(confirm)
+tb.FocusLost:Connect(function(enterPressed) if enterPressed then confirm() end end)
+tb:CaptureFocus()
+end
+local function addSystem(text,color)
+local frame,label=makeLine(false)
+label.TextSize=12
+label.Text=string.format('<font color="%s">%s</font>',color or "#8a909c",esc(text))
+table.insert(entries,{kind="sys",frame=frame,label=label})
+trimLines()
+stickToBottom(false)
+end
+local function updateCount()
+local n=0
+for _,c in pairs(online) do if c>0 then n+=1 end end
+onlineText=n>0 and ("متصل: "..n) or ""
+end
+local function updateBadge()
+if unread>0 then
+badge.Text=unread>9 and "9+" or tostring(unread)
+badge.Visible=true
+else
+badge.Visible=false
+end
+end
+local function flushSeen()
+for _,id in ipairs(pendingSeen) do sendJson({type="seen",messageId=id,username=LocalPlayer.Name}) end
+pendingSeen={}
+end
+local function setCollapsed(v)
+collapsed=v
+if v then
+miniBtn.Position=panel.Position
+panel.Visible=false
+miniBtn.Visible=true
+else
+local x,y=clampPos(miniBtn.Position.X.Offset,miniBtn.Position.Y.Offset,panel.AbsoluteSize.X,panel.AbsoluteSize.Y)
+panel.Position=UDim2.fromOffset(x,y)
+miniBtn.Visible=false
+panel.Visible=true
+unread=0
+updateBadge()
+flushSeen()
+touch()
+stickToBottom(false)
+end
+end
+local function clip(text)
+local fn=setclipboard or toclipboard or (syn and syn.write_clipboard)
+if not fn then return false end
+return (pcall(fn,text))
+end
+local function openDeveloperInfo()
+local f=popupFrame("معلومات المطوّر",250)
+local face=X.face(f,OWNER_USERNAME,64,UDim2.fromOffset(12,38),22)
+X.paint(face,OWNER_USERNAME,true)
+new("TextLabel",{BackgroundTransparency=1,Position=UDim2.fromOffset(86,40),Size=UDim2.new(1,-98,0,24),Font=Enum.Font.GothamBold,Text="JULIAN",TextSize=15,TextColor3=C.green,TextXAlignment=Enum.TextXAlignment.Left,ZIndex=22},f)
+new("TextLabel",{BackgroundTransparency=1,Position=UDim2.fromOffset(86,65),Size=UDim2.new(1,-98,0,30),Font=Enum.Font.Gotham,Text="صاحب ومطوّر JULIAN CHAT",TextSize=11,TextColor3=C.text,TextWrapped=true,TextXAlignment=Enum.TextXAlignment.Left,ZIndex=22},f)
+for i,item in ipairs({{"Roblox","haAaiderz"},{"Telegram","@J_0n_9"},{"TikTok","i1q_8"}}) do
+local y=112+(i-1)*39
+new("TextLabel",{BackgroundTransparency=1,Position=UDim2.fromOffset(12,y),Size=UDim2.fromOffset(68,30),Font=Enum.Font.GothamSemibold,Text=item[1],TextSize=11,TextColor3=C.text,TextXAlignment=Enum.TextXAlignment.Left,ZIndex=22},f)
+local value=new("TextLabel",{BackgroundColor3=Color3.fromRGB(15,15,15),BorderSizePixel=0,Position=UDim2.fromOffset(78,y),Size=UDim2.new(1,-132,0,30),Font=Enum.Font.Gotham,Text=item[2],TextSize=11,TextColor3=C.text,ZIndex=22},f)
+corner(value,6)
+local copy=new("TextButton",{BackgroundColor3=Color3.new(0,0,0),BorderSizePixel=0,Position=UDim2.new(1,-48,0,y),Size=UDim2.fromOffset(36,30),Font=Enum.Font.GothamBold,Text="نسخ",TextSize=10,TextColor3=Color3.new(1,1,1),ZIndex=22},f)
+corner(copy,6)
+stroke(copy)
+copy.MouseButton1Click:Connect(function()
+if clip(item[2]) then addSystem("تم نسخ "..item[1],"#56be7d") else addSystem("النسخ غير مدعوم بهذا المشغّل","#de5e56") end
+end)
+end
+end
+local function copyAll()
+local lines={}
+for _,e in ipairs(entries) do
+if e.kind=="msg" and e.plain then table.insert(lines,e.plain) end
+end
+if #lines==0 then addSystem("لا توجد رسائل للنسخ") return end
+if clip(table.concat(lines,"\n")) then addSystem("تم نسخ "..#lines.." رسالة","#56be7d")
+else addSystem("النسخ غير مدعوم في هذا المشغّل","#de5e56") end
+end
+local function clearLines()
+X.stopAudio()
+for _,e in ipairs(entries) do e.frame:Destroy() end
+entries={}
+ownById={}
+end
+local function resolveName(arg)
+local low=arg:lower()
+for name in pairs(online) do
+if name:lower()==low or (userAliases[name] and userAliases[name]:lower()==low) then return name end
+end
+for name in pairs(online) do
+if name:lower():sub(1,#low)==low then return name end
+end
+return arg
+end
+local function sendCommand(text)
+if not isConnected then addSystem("غير متصل حاليًا","#de5e56") return end
+sendJson({type="message",username=LocalPlayer.Name,message=text})
+end
+local function setMuted(name,value)
+settings.muted[name:lower()]=value or nil
+writeJson(SETTINGS_FILE,settings)
+end
+function X.sendMedia(kind,src)
+if not isConnected then addSystem("غير متصل حاليًا","#de5e56") return end
+local target=whisperTarget
+task.spawn(function()
+local media={kind=kind,src=src}
+if not X.isId(src) then
+addSystem("جاري فحص الملف...")
+local asset,path=X.fetch(src,kind)
+if not asset then addSystem("تعذر تحميل الملف. استخدم رابط مباشر من catbox.moe (صورة png/jpg أو صوت mp3/ogg/wav)","#de5e56") return end
+if kind=="image" then media.w,media.h=X.dims(path) end
+elseif kind=="image" then
+media.w,media.h=256,256
+end
+if target then sendJson({type="whisper",username=LocalPlayer.Name,target=target,message="",media=media})
+else sendJson({type="message",username=LocalPlayer.Name,message="",media=media}) end
+end)
+end
+function X.attach()
+local function ask(kind,title)
+popupPrompt(title,"رابط catbox.moe أو ID روبلوكس",function(v)
+if X.isId(v) or X.linkKind(v)==kind then X.sendMedia(kind,v)
+else addSystem("الرابط غير صحيح. لا يمكن إرسال الفيديو","#de5e56") end
+end)
+end
+popupList("إرسال",{
+{text="إرسال صورة",swatch=C.green,fn=function() ask("image","إرسال صورة") end},
+{text="إرسال صوتية",swatch=C.orange,fn=function() ask("audio","إرسال صوتية") end}
+})
+end
+function X.report(target,kind,entry)
+if not isConnected then addSystem("غير متصل حاليًا","#de5e56") return end
+sendJson({type="report",username=LocalPlayer.Name,target=target,kind=kind,text=entry and entry.text or "",messageId=entry and entry.id or nil,link=entry and entry.media and entry.media.src or nil})
+end
+function X.openProfile(name)
+if not isConnected then addSystem("غير متصل حاليًا","#de5e56") return end
+X.pending=name:lower()
+sendJson({type="profile_get",target=name})
+end
+function X.saveProfile(avatar,bio)
+if not sendJson({type="profile_set",avatar=avatar,bio=bio}) then addSystem("غير متصل حاليًا","#de5e56") end
+end
+function X.editPhoto()
+popupPrompt("تغيير صورة البروفايل","رابط catbox.moe أو ID، أو فارغ للحذف",function(v)
+if v=="" or X.isId(v) then X.saveProfile(v,X.mine.bio) return end
+if X.linkKind(v)~="image" then addSystem("لازم رابط صورة png أو jpg","#de5e56") return end
+task.spawn(function()
+if X.fetch(v,"image") then X.saveProfile(v,X.mine.bio)
+else addSystem("تعذر تحميل الصورة من الرابط","#de5e56") end
+end)
+end,true)
+end
+function X.editBio()
+popupPrompt("نبذتي الشخصية","اكتب نبذة قصيرة (80 حرف)",function(v)
+if #v>150 then addSystem("النبذة طويلة","#de5e56") return end
+X.saveProfile(X.mine.avatar,v)
+end,true)
+end
+function X.showCard(name,avatar,bio)
+local f=popupFrame(X.tagged(name),330)
+local face=X.face(f,name,84,UDim2.new(0.5,-42,0,36),22)
+X.paint(face,name)
+new("TextLabel",{BackgroundTransparency=1,Position=UDim2.fromOffset(10,124),Size=UDim2.new(1,-20,0,44),Font=Enum.Font.Gotham,TextSize=12,TextColor3=C.text,TextWrapped=true,Text=bio~="" and bio or "لا توجد نبذة",ZIndex=22},f)
+local sc=popupScroll(f,170)
+local items={}
+local self=name:lower()==LocalPlayer.Name:lower()
+if not X.loadImages then table.insert(items,{text="تحميل الصورة",fn=function() end,keep=true}) end
+if self then
+table.insert(items,{text="تغيير الصورة",fn=X.editPhoto})
+table.insert(items,{text="تعديل النبذة",fn=X.editBio})
+else
+table.insert(items,{text="خاص",fn=function() setWhisperTarget(name) end})
+if avatar~="" then table.insert(items,{text="إبلاغ عن الصورة",swatch=C.red,fn=function() X.report(name,"avatar") end}) end
+if bio~="" then table.insert(items,{text="إبلاغ عن النبذة",swatch=C.red,fn=function() X.report(name,"bio") end}) end
+end
+for i,it in ipairs(items) do
+if it.keep then
+local b=new("TextButton",{BackgroundColor3=C.input,BorderSizePixel=0,Size=UDim2.new(1,0,0,28),Font=Enum.Font.Gotham,TextSize=12,TextColor3=C.text,Text=it.text,LayoutOrder=i,ZIndex=22},sc)
+corner(b,5)
+b.MouseButton1Click:Connect(function() X.paint(face,name,true) end)
+else
+popupButton(sc,i,it,f)
+end
+end
+end
+local openActions
+local function openOnline()
+local names={}
+for name in pairs(online) do table.insert(names,name) end
+table.sort(names,function(a,b) return a:lower()<b:lower() end)
+local items={}
+for _,name in ipairs(names) do
+table.insert(items,{text=X.tagged(name),fn=function() openActions(name,nil) end})
+end
+popupList("المتصلون",items,"لا يوجد متصلون")
+end
+local function openMuted()
+local items={}
+for name in pairs(settings.muted) do
+table.insert(items,{text=name.."  (إلغاء الكتم)",fn=function() setMuted(name,nil) openMuted() end})
+end
+table.sort(items,function(a,b) return a.text<b.text end)
+popupList("المكتومون",items,"لا يوجد مكتومون")
+end
+local function openHelp()
+local lines={"لكي تتكلم مع صديقك في الخاص اضغط على رسالته ضغطة واحدة.","اضغط على الدائرة لرؤية الصورة والنبذة.","زر + لإرسال صورة أو صوتية برابط catbox.moe أو ID روبلوكس."}
+if myRole=="admin" then table.insert(lines,"\nأمر الأدمن: /kick الاسم السبب (فقط لمن هو أقل من رتبتك)") end
+if myRole=="owner" then table.insert(lines,"\nأوامر المالك:\n/kick  /ban  /unban  /kickall  /list\n/makeadmin الاسم 1-3\n/demote الاسم\n/gmute  /gunmute") end
+popupText("التعليمات",table.concat(lines,"\n"))
+end
+local function searchMessages()
+popupPrompt("بحث بالرسائل","اكتب كلمة للبحث",function(query)
+local matches={}
+local q=query:lower()
+for i=#entries,1,-1 do
+local e=entries[i]
+local line=tostring(e.plain or "")
+if q~="" and line:lower():find(q,1,true) then
+table.insert(matches,{text=line:sub(1,110),fn=function()
+if e.frame.Parent then
+local y=e.frame.AbsolutePosition.Y-scroll.AbsolutePosition.Y+scroll.CanvasPosition.Y
+scroll.CanvasPosition=Vector2.new(0,math.max(0,y))
+end
+end})
+if #matches>=30 then break end
+end
+end
+popupList("نتائج البحث",matches,"ما لكيت رسائل تطابق البحث")
+end,true)
+end
+local function openMenu()
+local items={{text="المتصلون",fn=openOnline},{text="بحث بالرسائل",fn=searchMessages},{text="التعليمات",fn=openHelp}}
+if myRole=="owner" then
+table.insert(items,{text="تنقية الشات",fn=clearLines})
+table.insert(items,{text="المكتومون",fn=openMuted})
+table.insert(items,{text="نسخ الرسائل",fn=copyAll})
+table.insert(items,{text="كتم لاعب",fn=function() popupPrompt("كتم لاعب","اسم اللاعب",function(v) setMuted(resolveName(v),true) addSystem("تم كتم "..v) end) end})
+table.insert(items,{text="إلغاء كتم لاعب",fn=function() popupPrompt("إلغاء كتم لاعب","اسم اللاعب",function(v) setMuted(resolveName(v),nil) addSystem("تم إلغاء كتم "..v) end) end})
+table.insert(items,{text="إعلان للجميع",fn=function()
+popupPrompt("إرسال إعلان للجميع","نص الإعلان (180 حرف)",function(v)
+if #v<=180 and sendJson({type="announcement",message=v}) then addSystem("تم إرسال الإعلان للجميع","#56be7d")
+else addSystem("تعذر إرسال الإعلان","#de5e56") end
+end)
+end})
+table.insert(items,{text="نسخ قائمة المتصلين",fn=function()
+local names={}
+for name,count in pairs(online) do if count>0 then table.insert(names,name) end end
+table.sort(names)
+addSystem(clip(table.concat(names,"\n")) and "تم نسخ قائمة المتصلين" or "النسخ غير مدعوم في هذا المشغّل")
+end})
+end
+popupList("القائمة",items)
+end
+openActions=function(target,entry)
+local items={}
+local low=target:lower()
+local isSelf=low==LocalPlayer.Name:lower()
+local targetRole=roleOf(target)
+local owner=myRole=="owner"
+local mine=owner and 4 or (myRole=="admin" and X.myRank or 0)
+table.insert(items,{text="الملف الشخصي",fn=function() X.openProfile(target) end})
+if not isSelf or owner then table.insert(items,{text="خاص",fn=function() setWhisperTarget(target) end}) end
+if not isSelf and mine>X.rank(target) then
+table.insert(items,{text="طرد",swatch=C.orange,fn=function()
+popupPrompt("طرد "..target,"السبب (اختياري)",function(reason) sendCommand("/kick "..target.." "..reason) end,true)
+end})
+end
+if owner and not isSelf and targetRole~="owner" then
+table.insert(items,{text="حظر من الشات",swatch=C.red,fn=function()
+popupPrompt("حظر اللاعب","سبب الحظر (اختياري)",function(reason) sendJson({type="ban",target=target,reason=reason}) end,true)
+end})
+table.insert(items,{text="كتم للجميع",fn=function() sendCommand("/gmute "..target) end})
+table.insert(items,{text="إلغاء الكتم العام",fn=function() sendCommand("/gunmute "..target) end})
+for level=1,3 do
+table.insert(items,{text="تعيين أدمن رتبة "..level,swatch=C.green,fn=function() sendCommand("/makeadmin "..target.." "..level) end})
+end
+if targetRole=="admin" then table.insert(items,{text="إزالة الأدمن",fn=function() sendCommand("/demote "..target) end}) end
+end
+if not isSelf and targetRole~="owner" then
+if isMuted(target) then
+table.insert(items,{text="إلغاء الكتم عندي",fn=function() setMuted(target,nil) addSystem("تم إلغاء كتم "..displayName(target)) end})
+else
+table.insert(items,{text="كتم عندي",fn=function() setMuted(target,true) addSystem("تم كتم "..displayName(target)) end})
+end
+end
+if entry and entry.id and not isSelf and targetRole~="owner" then
+table.insert(items,{text="إبلاغ عن الرسالة",swatch=C.red,fn=function() X.report(target,entry.media and entry.media.kind or "text",entry) end})
+end
+if entry and entry.id and owner and not entry.whisper then
+table.insert(items,{text="حذف الرسالة",swatch=C.red,fn=function() sendJson({type="delete",messageId=entry.id,target=target}) end})
+table.insert(items,{text="تثبيت الرسالة",fn=function() sendJson({type="pin_message",messageId=entry.id}) addSystem("تم إرسال طلب تثبيت الرسالة","#e2a546") end})
+end
+if entry then
+table.insert(items,{text="نسخ الرسالة",fn=function()
+local value=entry.media and entry.media.src or entry.text
+addSystem(clip(value) and "تم نسخ الرسالة" or "النسخ غير مدعوم في هذا المشغّل")
+end})
+end
+popupList(X.tagged(target),items)
+end
+local function attachTap(e)
+e.label.InputBegan:Connect(function(inp)
+if inp.UserInputType~=Enum.UserInputType.MouseButton1 and inp.UserInputType~=Enum.UserInputType.Touch then return end
+local cancelled=false
+local origin=inp.Position
+local began=tick()
+local c
+c=inp.Changed:Connect(function()
+if inp.UserInputState==Enum.UserInputState.End then
+c:Disconnect()
+if not cancelled and tick()-began<0.5 then setWhisperTarget(e.username) end
+cancelled=true
+elseif (inp.Position-origin).Magnitude>10 then
+cancelled=true
+end
+end)
+task.delay(0.7,function()
+if alive and not cancelled then
+cancelled=true
+c:Disconnect()
+popupPrompt("اسم مستعار لـ "..e.username,"اكتب الاسم أو اتركه فارغًا للحذف",function(v)
+userAliases[e.username]=v~="" and v:sub(1,24) or nil
+writeJson(ALIAS_FILE,userAliases)
+refreshAll()
+end,true)
+end
+end)
+end)
+end
+local function decorate(e,username,own)
+e.face=X.face(e.frame,username,30,UDim2.fromOffset(1,2),1)
+X.paint(e.face,username)
+e.face.MouseButton1Click:Connect(function() X.openProfile(username) end)
+if e.media then
+if e.media.kind=="image" then X.imageBox(e.body,e.media,own)
+else X.audioBox(e.body,e.media) end
+end
+if own and e.id then
+e.seenLabel=new("TextLabel",{BackgroundTransparency=1,Size=UDim2.new(1,0,0,12),Font=Enum.Font.Gotham,TextSize=10,TextColor3=C.dim,TextXAlignment=Enum.TextXAlignment.Left,Text="غير مقروءة",LayoutOrder=3},e.body)
+pad(e.seenLabel,2,2,0,0)
+ownById[e.id]=e
+updateSeen(e)
+end
+table.insert(entries,e)
+attachTap(e)
+local dots=new("TextButton",{BackgroundTransparency=1,Position=UDim2.new(1,-22,0,0),Size=UDim2.fromOffset(22,16),Font=Enum.Font.GothamBold,TextSize=12,TextColor3=C.dim,Text="...",AutoButtonColor=false},e.frame)
+dots.MouseButton1Click:Connect(function() openActions(e.username,e) end)
+trimLines()
+end
+local function makeEntry(username,text,id,created,media,whisper)
+local frame,label,body=makeLine(true)
+local stamp=os.date("%H:%M",created and math.floor(created/1000) or os.time())
+local shown=media and (media.kind=="image" and "[صورة]" or "[صوتية]") or text
+return {kind="msg",whisper=whisper,username=username,text=text,media=media,time=stamp,frame=frame,label=label,body=body,id=id,seenSet={},seenOrder={},plain="["..stamp.."] "..username..": "..shown}
+end
+local function notifyIncoming(id,silent)
+if silent then
+if collapsed and id then table.insert(pendingSeen,id) end
+return
+end
+if settings.sound then pcall(function() notifySound:Play() end) end
+if collapsed then
+unread+=1
+updateBadge()
+if id then table.insert(pendingSeen,id) end
+else
+touch()
+if id then sendJson({type="seen",messageId=id,username=LocalPlayer.Name}) end
+end
+end
+local function addMessage(username,text,id,created,silent,media)
+if id then
+if processed[id] then return end
+processed[id]=true
+end
+typingUsers[username]=nil
+if isMuted(username) then return end
+media=type(media)=="table" and type(media.src)=="string" and media or nil
+if not silent then showBubble(username,media and (media.kind=="image" and "صورة" or "صوتية") or text) end
+local e=makeEntry(username,text,id,created,media,nil)
+renderMessage(e)
+local own=username:lower()==LocalPlayer.Name:lower()
+decorate(e,username,own)
+stickToBottom(own and not silent)
+if not own then notifyIncoming(id,silent) end
+end
+local function addWhisper(from,to,text,id,created,media)
+if id then
+if processed[id] then return end
+processed[id]=true
+end
+local outgoing=from==LocalPlayer.Name
+local other=outgoing and to or from
+if not outgoing and isMuted(from) then return end
+media=type(media)=="table" and type(media.src)=="string" and media or nil
+local e=makeEntry(other,text,id,created,media,outgoing and "out" or "in")
+renderMessage(e)
+decorate(e,other,outgoing)
+stickToBottom(outgoing)
+showBubble(from,media and (media.kind=="image" and "صورة" or "صوتية") or text)
+if not outgoing then
+typingUsers[from]=nil
+notifyIncoming(id,false)
+end
+end
+local function removeEntry(id)
+for i,e in ipairs(entries) do
+if e.id==id then
+X.stopAudio()
+ownById[id]=nil
+e.frame:Destroy()
+table.remove(entries,i)
+return
+end
+end
+end
+local function updateTyping(dots)
+local names={}
+for name in pairs(typingUsers) do
+if not isMuted(name) then table.insert(names,tostring(name)) end
+end
+local suffix=string.rep(".",dots or 1)
+typingLabel.TextColor3=#names==0 and C.dim or C.green
+if #names==0 then typingLabel.Text=onlineText
+elseif #names==1 then typingLabel.Text=names[1].." يكتب"..suffix
+elseif #names==2 then typingLabel.Text=names[1].." و"..names[2].." يكتبان"..suffix
+else typingLabel.Text="عدة أشخاص يكتبون"..suffix end
+end
+task.spawn(function()
+local n=0
+while alive do
+task.wait(0.45)
+n=n%3+1
+local now=tick()
+for k,t in pairs(typingUsers) do if now-t>6 then typingUsers[k]=nil end end
+updateTyping(n)
+end
+end)
+local function setStatus(state)
+local color=state=="connected" and C.green or state=="offline" and C.red or C.orange
+TweenService:Create(statusDot,TweenInfo.new(0.25),{BackgroundColor3=color}):Play()
+if whisperTarget and state=="connected" then input.PlaceholderText="خاص إلى "..displayName(whisperTarget).."..."
+else input.PlaceholderText=state=="connected" and "اكتب رسالة..." or "غير متصل..." end
+end
+local function setTyping(v)
+if v==typingSent then return end
+typingSent=v
+sendJson({type="typing",username=LocalPlayer.Name,typing=v})
+end
+bind(input:GetPropertyChangedSignal("Text"),function()
+typingToken+=1
+if input.Text~="" and not whisperTarget then
+local my=typingToken
+if tick()-lastTypingSend>2 then
+lastTypingSend=tick()
+sendJson({type="typing",username=LocalPlayer.Name,typing=true})
+end
+typingSent=true
+task.delay(3,function() if my==typingToken then setTyping(false) end end)
+else
+setTyping(false)
+end
+end)
+local function submit()
+local text=input.Text:match("^%s*(.-)%s*$")
+input.Text=""
+typingToken+=1
+setTyping(false)
+if text=="" then return end
+local kind=X.linkKind(text)
+if kind then X.sendMedia(kind,text) return end
+text=text:sub(1,MAX_LEN)
+local low=text:lower()
+if low=="/clear" then
+if myRole=="owner" then clearLines() else addSystem("تنقية الشات للمالك فقط","#de5e56") end
+return
+end
+if low=="/copy" then copyAll() return end
+if low=="/help" and myRole=="member" then openHelp() return end
+local cmd,arg=text:match("^/(%a+)%s*(.*)$")
+if cmd=="mute" or cmd=="unmute" then
+if myRole~="owner" then addSystem("أدوات الكتم للمالك فقط","#de5e56") return end
+if arg=="" then addSystem("اكتب اسم اللاعب بعد الأمر") return end
+local target=resolveName(arg)
+if target:lower()==LocalPlayer.Name:lower() then addSystem("لا يمكنك كتم نفسك") return end
+if roleOf(target)=="owner" then addSystem("لا يمكن تطبيق هذا الأمر على هذا المستخدم","#de5e56") return end
+setMuted(target,cmd=="mute" and true or nil)
+addSystem((cmd=="mute" and "تم كتم " or "تم إلغاء كتم ")..displayName(target))
+return
+end
+if cmd=="w" or cmd=="whisper" then
+local name,body=arg:match("^(%S+)%s+(.+)$")
+if not name then
+if arg~="" then setWhisperTarget(resolveName(arg))
+else addSystem("الاستخدام: /w اسم الرسالة") end
+return
+end
+if not isConnected then addSystem("غير متصل حاليًا، لم يتم إرسال الرسالة","#de5e56") return end
+lastSend=tick()
+sendJson({type="whisper",username=LocalPlayer.Name,target=resolveName(name),message=body})
+return
+end
+if not isConnected then addSystem("غير متصل حاليًا، لم يتم إرسال الرسالة","#de5e56") return end
+if tick()-lastSend<0.25 then return end
+lastSend=tick()
+if whisperTarget and text:sub(1,1)~="/" then
+sendJson({type="whisper",username=LocalPlayer.Name,target=whisperTarget,message=text})
+else
+sendJson({type="message",username=LocalPlayer.Name,message=text})
+end
+end
+bind(input.FocusLost,function(enterPressed)
+if enterPressed then submit() end
+touch()
+end)
+bind(input.Focused,touch)
+bind(sendBtn.MouseButton1Click,submit)
+bind(attachBtn.MouseButton1Click,function() X.attach() end)
+bind(cancelWhisperBtn.MouseButton1Click,function() setWhisperTarget(nil) end)
+bind(hideBtn.MouseButton1Click,function() setCollapsed(true) end)
+bind(menuBtn.MouseButton1Click,openMenu)
+bind(onlineBtn.MouseButton1Click,openOnline)
+bind(developerBtn.MouseButton1Click,openDeveloperInfo)
+bind(changePhotoBtn.MouseButton1Click,function() X.editPhoto() end)
+bind(miniBtn.MouseButton1Click,function()
+if tick()-dragEndedAt<0.2 then return end
+setCollapsed(false)
+end)
+bind(sizeBtn.MouseButton1Click,function()
+settings.large=not settings.large
+writeJson(SETTINGS_FILE,settings)
+local s=currentSize()
+local x,y=clampPos(panel.Position.X.Offset,panel.Position.Y.Offset,s.X,s.Y)
+TweenService:Create(panel,TweenInfo.new(0.2),{Size=UDim2.fromOffset(s.X,s.Y),Position=UDim2.fromOffset(x,y)}):Play()
+task.delay(0.25,function()
+if alive then
+savePosition(panel)
+stickToBottom(false)
+end
+end)
+touch()
+end)
+bind(soundBtn.MouseButton1Click,function()
+settings.sound=not settings.sound
+X.icon(soundBtn,settings.sound and "sound" or "mute")
+writeJson(SETTINGS_FILE,settings)
+touch()
+end)
+bind(musicBtn.MouseButton1Click,function()
+musicEnabled=not musicEnabled
+X.icon(musicBtn,musicEnabled and "music2" or "music")
+if musicEnabled then
+if pcall(function() backgroundMusic:Play() end) then showToast("تم تشغيل الموسيقى",C.green)
+else musicEnabled=false X.icon(musicBtn,"music") showToast("تعذّر تشغيل الموسيقى",C.red) end
+else
+pcall(function() backgroundMusic:Pause() end)
+showToast("تم إيقاف الموسيقى",Color3.fromRGB(120,160,220))
+end
+touch()
+end)
+do
+local favouritePlayers=readJson(FAVOURITES_FILE,{})
+local currentStatus="متصل"
+local function rgb(r,g,b) return Color3.fromRGB(r,g,b) end
+local THEMES={
+black={panel=rgb(0,0,0),header=rgb(5,5,5),sidebar=rgb(0,0,0),input=rgb(8,8,8),accent=rgb(22,22,22),green=rgb(86,190,125),dim=rgb(175,175,175),stroke=rgb(58,62,70),scroll=rgb(86,190,125)},
+red={panel=rgb(15,5,7),header=rgb(45,9,13),sidebar=rgb(24,5,8),input=rgb(28,9,12),accent=rgb(115,24,34),green=rgb(245,105,105),dim=rgb(205,165,165),stroke=rgb(105,45,52),scroll=rgb(225,85,95)},
+blue={panel=rgb(5,9,18),header=rgb(8,24,48),sidebar=rgb(4,13,28),input=rgb(8,18,34),accent=rgb(20,65,115),green=rgb(100,175,255),dim=rgb(165,190,220),stroke=rgb(45,80,125),scroll=rgb(95,165,245)},
+purple={panel=rgb(12,7,18),header=rgb(30,14,45),sidebar=rgb(16,8,26),input=rgb(22,12,32),accent=rgb(75,35,105),green=rgb(190,135,245),dim=rgb(190,170,205),stroke=rgb(85,55,110),scroll=rgb(175,120,230)},
+green={panel=rgb(5,13,8),header=rgb(8,32,18),sidebar=rgb(4,20,11),input=rgb(8,25,14),accent=rgb(18,75,40),green=rgb(90,210,135),dim=rgb(165,205,180),stroke=rgb(45,95,62),scroll=rgb(90,200,130)},
+xmas_classic={panel=rgb(13,29,22),header=rgb(22,48,35),sidebar=rgb(17,39,29),input=rgb(20,42,32),accent=rgb(165,35,48),green=rgb(100,210,135),dim=rgb(225,215,185),stroke=rgb(205,165,75),scroll=rgb(190,45,55),text=rgb(255,248,230),lights={rgb(220,45,55),rgb(65,190,105),rgb(245,200,80)},festive=true},
+xmas_frozen={panel=rgb(12,27,43),header=rgb(20,49,73),sidebar=rgb(15,38,60),input=rgb(19,45,68),accent=rgb(75,155,205),green=rgb(155,220,255),dim=rgb(205,230,245),stroke=rgb(165,215,240),scroll=rgb(120,195,235),text=rgb(245,252,255),lights={rgb(145,215,255),rgb(245,250,255),rgb(110,175,225)},festive=true},
+xmas_royal={panel=rgb(27,16,43),header=rgb(48,27,70),sidebar=rgb(35,20,54),input=rgb(42,25,62),accent=rgb(120,75,165),green=rgb(220,185,255),dim=rgb(225,210,240),stroke=rgb(215,175,85),scroll=rgb(185,135,225),text=rgb(255,248,255),lights={rgb(190,125,235),rgb(245,205,105),rgb(225,225,245)},festive=true}
+}
+local function applyTheme(name,quiet)
+local p=THEMES[name] or THEMES.black
+settings.theme=THEMES[name] and name or "black"
+C.panel=p.panel C.header=p.header C.input=p.input C.accent=p.accent C.green=p.green C.dim=p.dim C.sidebar=p.sidebar C.stroke=p.stroke
+C.text=p.text or rgb(250,250,250)
+panel.BackgroundColor3=p.panel
+header.BackgroundColor3=p.header
+sidebar.BackgroundColor3=p.sidebar
+input.BackgroundColor3=p.input
+sendBtn.BackgroundColor3=p.accent
+attachBtn.BackgroundColor3=p.input
+cancelWhisperBtn.BackgroundColor3=p.input
+scroll.ScrollBarImageColor3=p.scroll
+for _,obj in ipairs(panel:GetDescendants()) do
+if obj:IsA("UIStroke") and not obj:FindFirstAncestor("Icon") and not obj:FindFirstAncestor("Media") then
+obj.Color=p.stroke
+if p.festive then obj.Thickness=1.5 end
+end
+if obj:IsA("TextLabel") and obj.Name~="Letter" and not obj:FindFirstAncestor("Media") then obj.TextColor3=C.text end
+if obj:IsA("TextBox") then obj.TextColor3=C.text obj.PlaceholderColor3=p.dim end
+end
+for i,light in ipairs(christmasLightObjects) do
+local colors=p.lights or christmasLightColors
+light.BackgroundColor3=colors[(i-1)%#colors+1]
+end
+for _,button in ipairs(sidebar:GetChildren()) do
+if button:IsA("TextButton") then button.BackgroundColor3=p.sidebar end
+end
+clockLabel.TextColor3=p.dim
+holidayTag.TextColor3=rgb(235,205,125)
+typingLabel.TextColor3=p.dim
+writeJson(SETTINGS_FILE,settings)
+if not quiet then showToast("تم تغيير الثيم وحفظه",p.green) end
+end
+applyTheme(settings.theme,true)
+bind(themeBtn.MouseButton1Click,function()
+local items={}
+for _,t in ipairs({{"black","أسود",rgb(40,40,40)},{"red","أحمر",rgb(220,60,70)},{"blue","أزرق",rgb(70,140,240)},{"purple","بنفسجي",rgb(160,90,220)},{"green","أخضر",rgb(70,190,115)},{"xmas_classic","Classic Christmas",rgb(215,170,75)},{"xmas_frozen","Frozen Christmas",rgb(155,215,250)},{"xmas_royal","Royal Christmas",rgb(190,150,235)}}) do
+table.insert(items,{text=t[2],swatch=t[3],fn=function() applyTheme(t[1]) end})
+end
+table.insert(items,{text="تشغيل الثلوج",fn=function() setSnowEnabled(true) showToast("تم تشغيل الثلوج",C.green) end})
+table.insert(items,{text="إيقاف الثلوج",fn=function() setSnowEnabled(false) showToast("تم إيقاف الثلوج",C.dim) end})
+table.insert(items,{text="إعادة ضبط الواجهة",fn=function()
+settings.large=false
+settings.sound=true
+settings.x=8
+settings.y=60
+X.icon(soundBtn,"sound")
+local s=currentSize()
+panel.Size=UDim2.fromOffset(s.X,s.Y)
+panel.Position=UDim2.fromOffset(8,60)
+applyTheme("black",true)
+setSnowEnabled(false)
+showToast("تمت إعادة ضبط إعدادات الواجهة",C.green)
+end})
+popupList("ثيمات JULIAN CHAT",items)
+end)
+bind(profileBtn.MouseButton1Click,function()
+popupList("ملفي الشخصي",{
+{text="تعديل النبذة",fn=X.editBio},
+{text="تغيير الصورة",fn=X.editPhoto},
+{text="عرض الملف الشخصي",fn=function() X.openProfile(LocalPlayer.Name) end},
+{text="البحث بالرسائل",fn=searchMessages},
+{text="الرسائل المثبتة",fn=function()
+local lines={}
+for _,item in ipairs(X.pinned or {}) do table.insert(lines,(item.username or "?")..": "..(item.message or "")) end
+popupText("الرسائل المثبتة",#lines>0 and table.concat(lines,"\n\n") or "ماكو رسائل مثبتة.")
+end}
+})
+end)
+bind(statusBtn.MouseButton1Click,function()
+local items={}
+for _,s in ipairs({{"متصل",C.green},{"مشغول",C.orange},{"غير ظاهر",rgb(130,130,140)}}) do
+table.insert(items,{text=s[1],swatch=s[2],fn=function()
+currentStatus=s[1]
+local holder=X.icon(statusBtn,"status")
+holder.Color.BackgroundColor3=s[2]
+sendJson({type="status",status=currentStatus})
+addSystem("حالتك: "..currentStatus,hex(s[2]))
+end})
+end
+popupList("حالتك",items)
+end)
+bind(friendsBtn.MouseButton1Click,function()
+local items={}
+for username,count in pairs(online) do
+if count>0 and username~=LocalPlayer.Name then
+local fav=favouritePlayers[username]==true
+table.insert(items,{text=X.tagged(username),swatch=fav and rgb(245,200,80) or rgb(80,80,85),fn=function()
+favouritePlayers[username]=(not fav) or nil
+writeJson(FAVOURITES_FILE,favouritePlayers)
+addSystem((fav and "أُزيل من" or "أُضيف إلى").." المفضلة: "..username,"#56be7d")
+end})
+end
+end
+popupList("المفضلة - اضغط على لاعب",items,"ماكو لاعبين متصلين حاليًا")
+end)
+bind(reactBtn.MouseButton1Click,function()
+local items={}
+for _,word in ipairs({"هههههه","كفو","نار","حبيتها","صح كلامك","لا والله","تمام","وينك"}) do
+table.insert(items,{text=word,fn=function() input.Text=input.Text..word input:CaptureFocus() end})
+end
+popupList("اختار تفاعل لإضافته للرسالة",items)
+end)
+end
+for _,obj in ipairs({panel,scroll,header,inputRow}) do
+bind(obj.InputBegan,function(inp)
+if inp.UserInputType==Enum.UserInputType.MouseButton1 or inp.UserInputType==Enum.UserInputType.Touch or inp.UserInputType==Enum.UserInputType.MouseMovement then touch() end
+end)
+end
+do
+local function readToken(file)
+if isfile and readfile and isfile(file) then
+local ok,content=pcall(readfile,file)
+if ok and type(content)=="string" then
+local cleaned=content:gsub("%s+","")
+if cleaned~="" then return cleaned end
+end
+end
+return nil
+end
+local function deviceKey()
+local key=readToken("ChatKey.txt")
+if not key then
+key=HttpService:GenerateGUID(false)..HttpService:GenerateGUID(false)
+if writefile then pcall(writefile,"ChatKey.txt",key) end
+end
+return key
+end
+local key=deviceKey()
+function X.register()
+sendJson({type="hello",username=LocalPlayer.Name,displayName=LocalPlayer.DisplayName,userId=LocalPlayer.UserId,scope=X.scope,room=game.JobId~="" and X.hash(game.JobId) or "",key=key,token=readToken("OwnerToken.txt"),adminToken=readToken("Admintoken.txt") or X.adminToken})
+sendJson({type="profile_get",target=LocalPlayer.Name})
+end
+end
+local tryConnect
+local function scheduleReconnect()
+if not alive or isBannedFromChat then return end
+task.delay(reconnectDelay,tryConnect)
+reconnectDelay=math.min(reconnectDelay*2,RECONNECT_MAX)
+end
+local function punish(style,reason)
+if punishing then return end
+punishing=true
+isBannedFromChat=true
+pcall(function() if socket then socket:Close() end end)
+pcall(function()
+X.stopAudio()
+closePopup()
+panel.Visible=false
+miniBtn.Visible=false
+end)
+task.spawn(function()
+task.wait(0.1)
+if style=="ban" then playBanScene(reason)
+elseif style=="kick" then playKickScene(reason)
+else kickNow(reason) end
+end)
+end
+local ERRORS={not_owner="هذا الإجراء للمالك فقط",not_allowed="ليس لديك صلاحية لاستخدام هذا الأمر",links_not_allowed="إرسال الروابط بالنص غير مسموح",rate_limited="رسائلك كثيرة، انتظر قليلًا",no_username="لم يتم تسجيل اسمك بعد"}
+local handlers={}
+local function setMyRole(role,rank)
+myRole=(role=="owner" or role=="admin") and role or "member"
+hasAuthed=myRole=="owner"
+X.myRank=myRole=="admin" and tonumber(rank) or 0
+X.learn(LocalPlayer.Name,myRole,rank)
+end
+handlers.announcement=function(msg)
+local text=tostring(msg.message or "")
+if text~="" then showAnnouncement(text) end
+end
+handlers.ping=function(msg) sendJson({type="pong",t=msg.t}) end
+handlers.auth_fail=function()
+setMyRole("member")
+refreshAll()
+end
+handlers.role=function(msg)
+setMyRole(msg.role,msg.rank)
+refreshAll()
+end
+handlers.role_update=function(msg)
+if not msg.username then return end
+X.learn(msg.username,msg.role,msg.rank)
+if msg.username:lower()==LocalPlayer.Name:lower() then
+setMyRole(msg.role,msg.rank)
+addSystem(myRole=="admin" and ("تم تعيينك أدمن رتبة "..X.myRank) or "تم تحديث رتبتك","#e2a546")
+end
+refreshAll()
+end
+handlers.admin_token=function(msg)
+if type(msg.token)~="string" then return end
+X.adminToken=msg.token
+if writefile and pcall(writefile,"Admintoken.txt",msg.token) then addSystem("انحفظ ملف الأدمن Admintoken.txt بجهازك، لا ترسله لأحد","#56be7d")
+else addSystem("مشغلك ما يدعم حفظ ملف الأدمن","#de5e56") end
+end
+handlers.system=function(msg) addSystem(tostring(msg.message or "")) end
+handlers.presence=function(msg)
+online={}
+for _,name in ipairs(msg.users or {}) do online[name]=(online[name] or 0)+1 end
+roles={}
+X.ranks={}
+for k,v in pairs(msg.roles or {}) do X.learn(k,v,(msg.ranks or {})[k]) end
+for k,v in pairs(msg.avatars or {}) do X.learn(k,nil,nil,v) X.repaint(k) end
+if myRole~="member" then X.learn(LocalPlayer.Name,myRole,X.myRank) end
+updateCount()
+refreshAll()
+end
+handlers.join=function(msg)
+if not msg.username then return end
+X.learn(msg.username,msg.role,msg.rank,msg.avatar)
+local before=online[msg.username] or 0
+online[msg.username]=before+1
+updateCount()
+if before==0 and msg.username~=LocalPlayer.Name and not isMuted(msg.username) then addSystem(X.tagged(msg.username).." دخل الشات","#56be7d") end
+end
+handlers.leave=function(msg)
+if not msg.username then return end
+local before=online[msg.username] or 0
+online[msg.username]=before>1 and before-1 or nil
+typingUsers[msg.username]=nil
+updateCount()
+if before<=1 and msg.username:lower()~=LocalPlayer.Name:lower() and not isMuted(msg.username) then
+local remaining=0
+for _,count in pairs(online) do if count>0 then remaining+=1 end end
+addSystem("انقطع اتصال "..displayName(msg.username).." - المتبقون: "..remaining,"#c9776f")
+end
+end
+handlers.profile=function(msg)
+if type(msg.username)~="string" then return end
+local low=msg.username:lower()
+local avatar,bio=tostring(msg.avatar or ""),tostring(msg.bio or "")
+X.learn(msg.username,nil,nil,avatar)
+X.bios[low]=bio
+if low==LocalPlayer.Name:lower() then X.mine={avatar=avatar,bio=bio} end
+X.repaint(msg.username)
+if X.pending==low and msg.open then
+X.pending=nil
+X.showCard(msg.username,avatar,bio)
+end
+end
+handlers.delete=function(msg) removeEntry(msg.id) end
+handlers.whisper=function(msg)
+if msg.from and msg.to and msg.message then addWhisper(msg.from,msg.to,msg.message,msg.id,msg.created_at,msg.media) end
+end
+handlers.history=function(msg)
+for _,m in ipairs(msg.messages or {}) do
+if m.id and m.username and m.message then
+X.learn(m.username,m.role,m.rank,m.avatar)
+addMessage(m.username,m.message,m.id,m.created_at,true,m.media)
+end
+end
+end
+handlers.typing=function(msg)
+if msg.username and msg.username~=LocalPlayer.Name then typingUsers[msg.username]=msg.typing and tick() or nil end
+end
+handlers.seen=function(msg)
+if msg.messageId and msg.username and msg.username:lower()~=LocalPlayer.Name:lower() then
+local e=ownById[msg.messageId]
+if e and not e.seenSet[msg.username] then
+e.seenSet[msg.username]=true
+table.insert(e.seenOrder,msg.username)
+updateSeen(e)
+end
+end
+end
+handlers.pinned_update=function(msg)
+X.pinned=type(msg.pinned)=="table" and msg.pinned or {}
+if #X.pinned>0 then addSystem("توجد رسالة مثبتة في الشات","#e2a546") end
+end
+handlers.message=function(msg)
+if msg.id and msg.username and msg.message then
+X.learn(msg.username,msg.role,msg.rank,msg.avatar)
+addMessage(msg.username,msg.message,msg.id,msg.created_at,false,msg.media)
+end
+end
+local function handleMessage(message)
+local ok,msg=pcall(function() return HttpService:JSONDecode(message) end)
+if not ok or type(msg)~="table" then return end
+if msg.error=="kicked" then
+if msg.target and msg.target:lower()==LocalPlayer.Name:lower() then
+punish(msg.style or "plain",(msg.reason and msg.reason~="" and msg.reason) or KICK_DEFAULT)
+end
+return
+end
+if msg.error=="banned" then punish("ban",tostring(msg.reason or BAN_DEFAULT)) return end
+if ERRORS[msg.error] then addSystem(ERRORS[msg.error],"#de5e56") return end
+local handler=handlers[msg.type or "message"]
+if handler then handler(msg) end
+end
+tryConnect=function()
+if not alive then return end
+setStatus("connecting")
+local ok,ws=pcall(function() return WebSocket.connect(SERVER_URL) end)
+if not alive then
+if ok and ws then pcall(function() ws:Close() end) end
+return
+end
+if not ok or not ws then
+isConnected=false
+setStatus("offline")
+if not offlineNoticed then
+offlineNoticed=true
+addSystem(everConnected and "انقطع الاتصال بالسيرفر، جارٍ إعادة المحاولة" or "تعذر الاتصال بالسيرفر، جارٍ إعادة المحاولة","#de5e56")
+end
+scheduleReconnect()
+return
+end
+socket=ws
+isConnected=true
+reconnectDelay=2
+typingUsers={}
+setStatus("connected")
+if offlineNoticed then addSystem("عاد الاتصال","#56be7d") end
+offlineNoticed=false
+everConnected=true
+ws.OnMessage:Connect(function(message) if alive then handleMessage(message) end end)
+ws.OnClose:Connect(function()
+if socket==ws then
+isConnected=false
+socket=nil
+end
+if not alive or isBannedFromChat then return end
+setStatus("offline")
+online={}
+updateCount()
+typingUsers={}
+if not offlineNoticed then
+offlineNoticed=true
+addSystem("انقطع الاتصال بالسيرفر، جارٍ إعادة المحاولة","#de5e56")
+end
+scheduleReconnect()
+end)
+X.register()
+end
+env.__ChatCleanup=function()
+alive=false
+X.stopAudio()
+for _,c in ipairs(connections) do pcall(function() c:Disconnect() end) end
+if socket then pca
